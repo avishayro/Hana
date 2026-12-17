@@ -837,7 +837,7 @@
         .chk-back { color: var(--ink); border-color: var(--line); }
       }
 
-      /* ---------- first-visit disclaimer ---------- */
+      /* ---------- daily disclaimer ---------- */
       body.disclaimer-open { overflow: hidden; }
       .disclaimer-backdrop {
         position: fixed;
@@ -1045,14 +1045,18 @@
         var backdrop = document.getElementById("disclaimerBackdrop");
         var acceptButton = document.getElementById("disclaimerAccept");
         var page = document.querySelector(".wrap");
-        var accepted = false;
+        var now = new Date();
+        var today = now.getFullYear() + "-" +
+          String(now.getMonth() + 1).padStart(2, "0") + "-" +
+          String(now.getDate()).padStart(2, "0");
+        var acceptedToday = false;
 
         try {
-          accepted = localStorage.getItem(STORE_KEY) === "accepted";
+          acceptedToday = localStorage.getItem(STORE_KEY) === today;
         } catch (e) {
-          accepted = false;
+          acceptedToday = false;
         }
-        if (accepted) return;
+        if (acceptedToday) return;
 
         backdrop.hidden = false;
         document.body.classList.add("disclaimer-open");
@@ -1071,7 +1075,7 @@
 
         acceptButton.addEventListener("click", function () {
           try {
-            localStorage.setItem(STORE_KEY, "accepted");
+            localStorage.setItem(STORE_KEY, today);
           } catch (e) { /* storage unavailable: close for this visit only */ }
           backdrop.hidden = true;
           document.body.classList.remove("disclaimer-open");
