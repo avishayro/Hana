@@ -1224,6 +1224,10 @@
             בכל מקרה, לפני רישום דו״ח או קבלת החלטה, מומלץ לפנות למסמכי המקור
             המשטרתיים העדכניים ולאמת מולם את הסעיף, נוסח האישום, הקנס והנקודות.
           </p>
+          <p>
+            מתבצעת ספירה אנונימית של מונחי חיפוש נפוצים לצורך שיפור הממשק,
+            בלי פרטים מזהים.
+          </p>
           <p class="disclaimer-copyright">
             © 2026 אבישי רוטמן · הממשק נבנה על ידי אבישי רוטמן. כל הזכויות שמורות —
             אין להעתיק, לשכפל או להפיץ את הממשק, כולו או חלקו, ללא אישור מראש ובכתב.
@@ -1303,6 +1307,57 @@
 
       var CHIPS = ["טלפון נייד", "מהירות", "חגורות בטיחות", "חנייה", "מעבר חציה", "רמזור",
                    "אופניים חשמליים", "גלגינוע", "זכות קדימה", "קסדה"];
+
+      /* Popular-search counting: only the predefined terms below are ever
+         counted, by their Latin id (Abacus key "search-<id>" in namespace
+         hana-avishay-7f3k9x). The user's typed text is never sent anywhere.
+         Current counts can be read at
+         https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/search-<id>
+         and CHIPS above reordered (top 10 labels) to match, periodically. */
+      var SEARCH_TERMS = [
+        { id: "phone", label: "טלפון נייד",
+          variants: ["טלפון נייד", "טלפון", "נייד", "סלולרי", "סלולארי", "פלאפון"] },
+        { id: "speed", label: "מהירות",
+          variants: ["מהירות מופרזת", "מהירות"] },
+        { id: "seatbelt", label: "חגורות בטיחות",
+          variants: ["חגורות בטיחות", "חגורת בטיחות", "חגורה", "חגורות"] },
+        { id: "parking", label: "חנייה",
+          variants: ["חנייה", "חניה", "חניות", "חניית רכב"] },
+        { id: "crosswalk", label: "מעבר חציה",
+          variants: ["מעבר חציה", "מעבר חצייה", "חציה", "חצייה"] },
+        { id: "traffic-light", label: "רמזור",
+          variants: ["רמזור", "רמזורים", "אור אדום"] },
+        { id: "ebike", label: "אופניים חשמליים",
+          variants: ["אופניים חשמליים", "אופניים חשמליות",
+                     "אופניים חשמלי", "אופניים חשמלית"] },
+        { id: "scooter", label: "גלגינוע",
+          variants: ["גלגינוע", "גלגינועים", "קורקינט חשמלי", "קורקינט"] },
+        { id: "right-of-way", label: "זכות קדימה",
+          variants: ["זכות קדימה", "זכות הקדימה"] },
+        { id: "helmet", label: "קסדה",
+          variants: ["קסדה", "קסדות"] },
+        { id: "stop-sign", label: "תמרור עצור",
+          variants: ["תמרור עצור", "עצור"] },
+        { id: "overtaking", label: "עקיפה",
+          variants: ["עקיפה", "עקיפות"] },
+        { id: "alcohol", label: "שכרות",
+          variants: ["שכרות", "אלכוהול", "שיכור", "ינשוף"] },
+        { id: "license", label: "רישיון",
+          variants: ["רישיון נהיגה", "רישיון", "רשיון", "רישיונות", "רשיונות"] },
+        { id: "lights", label: "אורות",
+          variants: ["אורות", "פנסים", "פנס", "תאורה"] },
+        { id: "tires", label: "צמיגים",
+          variants: ["צמיגים", "צמיג", "צמיגי"] },
+        { id: "motorcycle", label: "אופנוע",
+          variants: ["אופנוע", "אופנועים"] },
+        { id: "truck", label: "רכב כבד",
+          variants: ["רכב כבד", "משאית", "משאיות"] },
+        { id: "bus", label: "אוטובוס",
+          variants: ["אוטובוס", "אוטובוסים"] },
+        { id: "disabled-parking", label: "חניית נכים",
+          variants: ["חניית נכים", "חנייה לנכים", "חניה לנכים",
+                     "חניית נכה", "חנייה לנכה", "נכים", "נכה"] }
+      ];
       var PAGE_SIZE = 60;
       var COURT = "הזמנה לדין";
       var SIGN_JPG = { "304": 1, "414": 1, "613": 1 }; // the rest are PNG
@@ -1371,6 +1426,94 @@
           .replace(/[^a-z0-9א-ת]+/g, " ")
           .replace(/\s+/g, " ")
           .trim();
+      }
+
+      /* ---------- anonymous popular-search counting ----------
+         A settled search (chip tap, Enter, or a typing pause — the same
+         moments that record a recent search) is matched locally against
+         SEARCH_TERMS. Only matched Latin ids are counted, via Abacus;
+         free text, numeric section codes and unlisted terms never leave
+         the device. A term already counted in the immediately preceding
+         settled search is not counted again, so retyping the same term
+         (or Enter + change + pause firing together) cannot inflate it. */
+      var SEARCH_COUNT_BASE =
+        "https://abacus.jasoncameron.dev/hit/hana-avishay-7f3k9x/search-";
+      SEARCH_TERMS.forEach(function (term) {
+        term.nVariants = term.variants.map(function (v) {
+          return norm(v).split(" ");
+        });
+      });
+      var lastCountedIds = {};
+
+      function searchTokenMatches(queryToken, variantToken) {
+        if (queryToken === variantToken) return true;
+        // Allow Hebrew one/two-letter prefixes: בחנייה, הרמזור, והקסדה…
+        var rest = queryToken;
+        for (var i = 0; i < 2 && rest.length > variantToken.length; i++) {
+          if ("והבלמשכ".indexOf(rest.charAt(0)) === -1) return false;
+          rest = rest.slice(1);
+          if (rest === variantToken) return true;
+        }
+        return false;
+      }
+
+      function matchSearchTerms(raw) {
+        var qNorm = norm(raw);
+        if (!qNorm || /^\d+( \d+)*$/.test(qNorm)) return []; // codes: never counted
+        var tokens = qNorm.split(" ");
+        var matched = [];
+        SEARCH_TERMS.forEach(function (term) {
+          var hit = term.nVariants.some(function (variant) {
+            for (var start = 0; start + variant.length <= tokens.length; start++) {
+              var ok = true;
+              for (var i = 0; i < variant.length; i++) {
+                if (!searchTokenMatches(tokens[start + i], variant[i])) {
+                  ok = false;
+                  break;
+                }
+              }
+              if (ok) return true;
+            }
+            return false;
+          });
+          if (hit) matched.push(term.id);
+        });
+        // Disabled parking is its own term, not also plain parking.
+        if (matched.indexOf("disabled-parking") !== -1) {
+          matched = matched.filter(function (id) { return id !== "parking"; });
+        }
+        return matched;
+      }
+
+      function hitSearchTerm(id) {
+        var url = SEARCH_COUNT_BASE + id; // id only — never the typed text
+        try {
+          if (typeof fetch === "function") {
+            fetch(url, {
+              method: "GET", mode: "no-cors", keepalive: true,
+              credentials: "omit", referrerPolicy: "no-referrer",
+              cache: "no-store"
+            }).catch(function () { /* counting must never disturb searching */ });
+            return;
+          }
+          throw new Error("no fetch");
+        } catch (e) {
+          try {
+            var img = new Image();
+            img.referrerPolicy = "no-referrer";
+            img.src = url;
+          } catch (e2) { /* ignore */ }
+        }
+      }
+
+      function countSearch(raw) {
+        var matched = matchSearchTerms(raw);
+        var next = {};
+        matched.forEach(function (id) {
+          next[id] = true;
+          if (!lastCountedIds[id]) hitSearchTerm(id);
+        });
+        lastCountedIds = next;
       }
 
       /* ---------- prepare records ---------- */
@@ -1465,6 +1608,7 @@
       function recordSearch(raw) {
         var term = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim().slice(0, 60);
         if (term.length < 2) return;
+        countSearch(term); // anonymous predefined-term counting, see above
         var n = norm(term);
         recentSearches = recentSearches.filter(function (t) { return norm(t) !== n; });
         recentSearches.unshift(term);
