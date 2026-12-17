@@ -1073,9 +1073,9 @@
             <circle cx="11" cy="11" r="7"></circle>
             <path d="m20 20-3.8-3.8"></path>
           </svg>
-          <label class="sr-only" for="q">חיפוש סעיף עבירה</label>
+          <label class="sr-only" for="q">חיפוש בכל הסעיפים</label>
           <input id="q" type="search" inputmode="search" autocomplete="off" enterkeyhint="search"
-                 placeholder="חיפוש: סמל סעיף / מילה / תקנה / תמרור…" />
+                 placeholder="חיפוש בכל הסעיפים: סמל / מילה / תקנה / תמרור…" />
           <button id="clearSearch" class="clear-search" type="button" aria-label="ניקוי החיפוש">×</button>
         </div>
       </div>
@@ -1686,12 +1686,20 @@
         return s;
       }
 
+      /* Search is disconnected from the tab: while a query is typed it
+         always runs over every section, whichever tab the user is in
+         (all / favorites / templates / location). The tab only decides
+         what is shown when the search box is empty, and clearing the
+         search returns to that tab. */
+      function isSearching() { return state.query.trim() !== ""; }
+
       function compute() {
         var qNorm = norm(state.query);
         var tokens = qNorm ? qNorm.split(" ") : [];
+        var searching = isSearching();
         var out = [];
         records.forEach(function (rec) {
-          if (state.view === "favs" && !isFav(rec)) return;
+          if (!searching && state.view === "favs" && !isFav(rec)) return;
           if (tokens.length) {
             for (var i = 0; i < tokens.length; i++) {
               if (rec.hay.indexOf(tokens[i]) === -1) return;
@@ -2339,6 +2347,8 @@
         return html;
       }
       function renderTemplates() {
+        // Only reached with an empty search box: typing a query shows
+        // all-sections results instead of filtering the templates.
         var qNorm = norm(state.query);
         var tokens = qNorm ? qNorm.split(" ") : [];
         function matches(hay) {
@@ -2380,8 +2390,8 @@
         var total = current.length;
         var visible = current.slice(0, state.shown);
 
-        var active = state.query.trim() !== "";
-        els.clearAll.disabled = !active;
+        var searching = isSearching();
+        els.clearAll.disabled = !searching;
         els.clearSearch.className = "clear-search" + (state.query ? " on" : "");
         els.viewAll.setAttribute("aria-pressed", state.view === "all" ? "true" : "false");
         els.viewFavs.setAttribute("aria-pressed", state.view === "favs" ? "true" : "false");
@@ -2390,15 +2400,22 @@
         els.favCount.textContent = favExistingCount();
         renderRecent();
 
-        var inTemplates = state.view === "templates";
-        var inLocation = state.view === "location";
+        // The search bar stays available on every tab. While searching,
+        // the all-sections results replace the current tab's content;
+        // the tab itself is kept, so clearing the search returns to it.
+        els.searchbar.hidden = false;
+        var inTemplates = !searching && state.view === "templates";
+        var inLocation = !searching && state.view === "location";
         els.offensesView.hidden = inTemplates || inLocation;
         els.templatesView.hidden = !inTemplates;
         els.locationView.hidden = !inLocation;
-        els.searchbar.hidden = inLocation;
-        if (inLocation) els.recentSection.hidden = true;
         if (inTemplates) { renderTemplates(); return; }
-        if (inLocation) return;
+        if (inLocation) {
+          // Entering the location tab (including by clearing a search
+          // typed over it) fetches the location once, as before.
+          if (!locState.tried) locate();
+          return;
+        }
 
         Array.prototype.forEach.call(els.chips.children, function (btn) {
           btn.setAttribute("aria-pressed",
@@ -2407,7 +2424,7 @@
 
         if (total === 0) {
           els.moreWrap.innerHTML = "";
-          if ((state.view === "favs") && favExistingCount() === 0) {
+          if (!searching && state.view === "favs" && favExistingCount() === 0) {
             els.count.textContent = "אין מועדפים עדיין";
             els.results.innerHTML =
               '<div class="empty">' +
@@ -2423,16 +2440,18 @@
           els.count.textContent = "לא נמצאו תוצאות";
           els.results.innerHTML =
             '<div class="empty"><p class="empty-title">' +
-            ((state.view === "favs") ? "לא נמצא סעיף מתאים במועדפים" : "לא נמצא סעיף מתאים") + "</p>" +
+            ((!searching && state.view === "favs") ? "לא נמצא סעיף מתאים במועדפים" : "לא נמצא סעיף מתאים בכל הסעיפים") + "</p>" +
             "<p>נסו מילה אחרת מהתיאור, סמל סעיף, מספר תקנה או מספר תמרור — או נקו את החיפוש.</p>" +
             '<button type="button" id="emptyClear">ניקוי חיפוש</button></div>';
           document.getElementById("emptyClear").addEventListener("click", clearAll);
           return;
         }
 
-        els.count.innerHTML = ((state.view === "favs")
+        els.count.innerHTML = ((!searching && state.view === "favs")
             ? total + (total === 1 ? " סעיף במועדפים" : " סעיפים במועדפים")
-            : total + (total === 1 ? " תוצאה" : " תוצאות")) +
+            : searching
+              ? total + (total === 1 ? " תוצאה מכל הסעיפים" : " תוצאות מכל הסעיפים")
+              : total + (total === 1 ? " תוצאה" : " תוצאות")) +
           (visible.length < total
             ? ' <span class="showing">(מוצגות ' + visible.length + " ראשונות)</span>"
             : "");
@@ -2468,7 +2487,8 @@
         render();
       }
       function clearAll() {
-        // Clears the query; the all/favorites view stays as the user left it.
+        // Clears the query; the tab underneath stays as the user left it,
+        // so clearing a search returns to that tab.
         if (recentTimer) { clearTimeout(recentTimer); recentTimer = null; }
         state.query = "";
         state.shown = PAGE_SIZE; state.openKey = null;
@@ -2511,7 +2531,10 @@
       els.viewTemplates.addEventListener("click", function () { if (state.view !== "templates") setView("templates"); });
       els.viewLocation.addEventListener("click", function () {
         if (state.view !== "location") setView("location");
-        if (!locState.tried) locate();
+        // While a search is showing its all-sections results over the
+        // location tab, don't fetch a location behind them; render()
+        // fetches it when the search is cleared and the tab reappears.
+        if (!locState.tried && !isSearching()) locate();
       });
       els.clearTplSearch.addEventListener("click", function () { setQuery(""); els.q.focus(); });
       els.recentChips.addEventListener("click", function (ev) {
