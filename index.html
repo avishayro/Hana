@@ -223,7 +223,7 @@
 
       .view-toggle {
         display: grid;
-        grid-template-columns: 1fr 1fr 1.15fr;
+        grid-template-columns: 1.1fr 1fr 1.3fr .78fr;
         gap: 4px;
         margin: 14px 0 2px;
         padding: 4px;
@@ -265,9 +265,12 @@
         color: #fff;
       }
       @media (max-width: 520px) {
-        .view-toggle button { font-size: .96rem; padding: 9px 5px; gap: 5px; }
-        .view-toggle button svg { width: 18px; height: 18px; }
-        .count-pill { min-width: 24px; padding: 1px 6px; font-size: .9rem; }
+        .view-toggle button { font-size: .92rem; padding: 9px 4px; gap: 4px; line-height: 1.15; }
+        .view-toggle button svg { width: 17px; height: 17px; }
+        .count-pill { min-width: 22px; padding: 1px 5px; font-size: .86rem; }
+      }
+      @media (max-width: 400px) {
+        .view-toggle button svg { display: none; }
       }
 
       /* ---------- count row ---------- */
@@ -916,6 +919,114 @@
         .disclaimer { animation: none; }
       }
 
+      /* ---------- current location ---------- */
+      #locationView[hidden] { display: none; }
+      .searchbar[hidden] { display: none; }
+      .loc-btn {
+        width: 100%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        min-height: 64px;
+        margin: 16px 0 4px;
+        padding: 14px 20px;
+        border: 0;
+        border-radius: 14px;
+        background: var(--navy);
+        color: var(--navy-ink);
+        font-size: 1.25rem;
+        font-weight: 800;
+        box-shadow: var(--shadow);
+      }
+      .loc-btn svg { width: 26px; height: 26px; flex: none; }
+      .loc-btn:disabled { opacity: .65; cursor: default; }
+      .loc-status {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 14px 2px 0;
+        font-weight: 700;
+        font-size: 1.05rem;
+        color: var(--ink-2);
+      }
+      .loc-status[hidden] { display: none; }
+      .loc-spinner {
+        flex: none;
+        width: 22px; height: 22px;
+        border-radius: 50%;
+        border: 3px solid var(--line);
+        border-top-color: var(--navy);
+        animation: loc-spin .8s linear infinite;
+      }
+      @keyframes loc-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        .loc-spinner { animation: none; }
+      }
+      .loc-error {
+        margin: 14px 0 0;
+        padding: 14px 16px;
+        background: var(--court-bg);
+        color: var(--court);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        font-size: 1.05rem;
+        font-weight: 700;
+        line-height: 1.5;
+      }
+      .loc-error[hidden] { display: none; }
+      .loc-card {
+        margin: 14px 0 0;
+        padding: 16px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+      }
+      .loc-card[hidden] { display: none; }
+      .loc-headline {
+        margin: 0 0 12px;
+        font-size: 1.45rem;
+        font-weight: 800;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .loc-km {
+        margin: 0 0 14px;
+        padding: 12px 14px;
+        background: var(--accent-bg);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      .loc-km[hidden] { display: none; }
+      .loc-km-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
+      .loc-km-note { margin-top: 2px; font-size: .98rem; font-weight: 700; color: var(--accent); }
+      .loc-rows { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 0; }
+      @media (max-width: 480px) { .loc-rows { grid-template-columns: 1fr; } }
+      .loc-rows dt { font-size: .9rem; font-weight: 800; color: var(--ink-2); }
+      .loc-rows dd { margin: 0; font-size: 1.08rem; font-weight: 700; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+      .loc-map-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 56px;
+        margin: 16px 0 0;
+        padding: 12px 18px;
+        border-radius: 12px;
+        border: 1.5px solid var(--navy);
+        background: var(--surface);
+        color: var(--navy);
+        font-size: 1.12rem;
+        font-weight: 800;
+        text-decoration: none;
+      }
+      .loc-map-btn svg { width: 22px; height: 22px; flex: none; }
+      @media (prefers-color-scheme: dark) {
+        .loc-map-btn { color: var(--ink); border-color: var(--line); }
+      }
+      .loc-privacy { margin: 14px 2px 0; font-size: .92rem; color: var(--ink-2); line-height: 1.45; }
+
       footer.source {
         margin-top: 30px;
         padding-top: 12px;
@@ -941,7 +1052,7 @@
         <p class="edition">מהדורה דצמבר 2026 · פרקים א׳–י׳ · 709 רשומות · 16 פורמטי נסיבות</p>
       </header>
 
-      <div class="searchbar">
+      <div class="searchbar" id="searchbar">
         <div class="search-field">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7"></circle>
@@ -962,7 +1073,7 @@
         <div class="recent-chips" id="recentChips"></div>
       </section>
 
-      <div class="view-toggle" role="group" aria-label="תצוגה: כל הסעיפים, מועדפים או פורמטי נסיבות">
+      <div class="view-toggle" role="group" aria-label="תצוגה: כל הסעיפים, מועדפים, פורמטי נסיבות או מיקום">
         <button id="viewAll" type="button" aria-pressed="true">כל הסעיפים</button>
         <button id="viewFavs" type="button" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z"/></svg>
@@ -972,6 +1083,10 @@
         <button id="viewTemplates" type="button" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
           פורמטי נסיבות
+        </button>
+        <button id="viewLocation" type="button" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.8"/></svg>
+          מיקום
         </button>
       </div>
 
@@ -1004,6 +1119,63 @@
           <button class="clear-all" id="clearTplSearch" type="button" hidden>ניקוי חיפוש</button>
         </div>
         <div class="results" id="templatesList"></div>
+      </section>
+
+      <section id="locationView" hidden aria-label="מיקום נוכחי">
+        <h2 class="templates-title">מיקום נוכחי</h2>
+        <p class="templates-intro">
+          שליפת מיקום המכשיר לכתיבת נסיבות הדו״ח: כתובת קרובה, כביש וק״מ משוער.
+        </p>
+        <button class="loc-btn" id="locBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.8"/></svg>
+          <span id="locBtnText">שליפת מיקום נוכחי</span>
+        </button>
+        <div class="loc-status" id="locStatus" role="status" aria-live="polite" hidden>
+          <span class="loc-spinner" aria-hidden="true"></span>
+          <span id="locStatusText">מאתר מיקום…</span>
+        </div>
+        <div class="loc-error" id="locError" role="alert" hidden></div>
+        <div class="loc-card" id="locCard" hidden>
+          <p class="loc-headline" id="locHeadline">המיקום הנוכחי</p>
+          <div class="loc-km" id="locKm" hidden>
+            <div class="loc-km-value" id="locKmValue"></div>
+            <div class="loc-km-note" id="locKmNote">ק״מ משוער — לאמת מול אבן הק״מ / השילוט בשטח</div>
+          </div>
+          <dl class="loc-rows">
+            <div>
+              <dt>כתובת קרובה</dt>
+              <dd id="locAddress">מתרגם לכתובת…</dd>
+            </div>
+            <div>
+              <dt>כביש</dt>
+              <dd id="locRoad">בודק…</dd>
+            </div>
+            <div>
+              <dt>קואורדינטות</dt>
+              <dd><bdi id="locCoords" dir="ltr"></bdi></dd>
+            </div>
+            <div>
+              <dt>דיוק GPS</dt>
+              <dd id="locAccuracy"></dd>
+            </div>
+            <div id="locHeadingWrap" hidden>
+              <dt>כיוון נסיעה</dt>
+              <dd id="locHeading"></dd>
+            </div>
+            <div>
+              <dt>שעת שליפה</dt>
+              <dd id="locTime"></dd>
+            </div>
+          </dl>
+          <a class="loc-map-btn" id="locMapLink" href="#" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z"/><path d="M9 4v14M15 6v14"/></svg>
+            פתיחה במפה
+          </a>
+        </div>
+        <p class="loc-privacy">
+          המיקום אינו נשמר בממשק. הקואורדינטות נשלחות רק לשירות המפות
+          (OpenStreetMap) כדי לתרגם אותן לכתובת ולכביש.
+        </p>
       </section>
 
       <footer class="source">מקור: חנ״א מהדורה דצמבר 2026 · יש לאמת מול החוברת לפני רישום דו״ח</footer>
@@ -1129,8 +1301,11 @@
         count: document.getElementById("count"),
         clearAll: document.getElementById("clearAll"),
         viewTemplates: document.getElementById("viewTemplates"),
+        viewLocation: document.getElementById("viewLocation"),
+        searchbar: document.getElementById("searchbar"),
         offensesView: document.getElementById("offensesView"),
         templatesView: document.getElementById("templatesView"),
+        locationView: document.getElementById("locationView"),
         templatesList: document.getElementById("templatesList"),
         templatesCount: document.getElementById("templatesCount"),
         clearTplSearch: document.getElementById("clearTplSearch"),
@@ -2045,13 +2220,19 @@
         els.viewAll.setAttribute("aria-pressed", state.view === "all" ? "true" : "false");
         els.viewFavs.setAttribute("aria-pressed", state.view === "favs" ? "true" : "false");
         els.viewTemplates.setAttribute("aria-pressed", state.view === "templates" ? "true" : "false");
+        els.viewLocation.setAttribute("aria-pressed", state.view === "location" ? "true" : "false");
         els.favCount.textContent = favExistingCount();
         renderRecent();
 
         var inTemplates = state.view === "templates";
-        els.offensesView.hidden = inTemplates;
+        var inLocation = state.view === "location";
+        els.offensesView.hidden = inTemplates || inLocation;
         els.templatesView.hidden = !inTemplates;
+        els.locationView.hidden = !inLocation;
+        els.searchbar.hidden = inLocation;
+        if (inLocation) els.recentSection.hidden = true;
         if (inTemplates) { renderTemplates(); return; }
+        if (inLocation) return;
 
         Array.prototype.forEach.call(els.chips.children, function (btn) {
           btn.setAttribute("aria-pressed",
@@ -2162,6 +2343,10 @@
       els.viewAll.addEventListener("click", function () { if (state.view !== "all") setView("all"); });
       els.viewFavs.addEventListener("click", function () { if (state.view !== "favs") setView("favs"); });
       els.viewTemplates.addEventListener("click", function () { if (state.view !== "templates") setView("templates"); });
+      els.viewLocation.addEventListener("click", function () {
+        if (state.view !== "location") setView("location");
+        if (!locState.tried) locate();
+      });
       els.clearTplSearch.addEventListener("click", function () { setQuery(""); els.q.focus(); });
       els.recentChips.addEventListener("click", function (ev) {
         var chip = ev.target.closest("[data-recent]");
@@ -2462,6 +2647,349 @@
           if (again) again.focus();
         }
       });
+
+      /* ---------- current location (device GPS only, no manual search) ----------
+         Coordinates go only to OpenStreetMap services (Nominatim for the
+         nearby address, Overpass for the numbered road + km estimate) and
+         are never stored. The km figure is the distance along the road's
+         mapped route from its southern/western end — an estimate, always
+         labeled as such; the roadside km stone wins. */
+      var locEls = {
+        btn: document.getElementById("locBtn"),
+        btnText: document.getElementById("locBtnText"),
+        status: document.getElementById("locStatus"),
+        statusText: document.getElementById("locStatusText"),
+        error: document.getElementById("locError"),
+        card: document.getElementById("locCard"),
+        headline: document.getElementById("locHeadline"),
+        km: document.getElementById("locKm"),
+        kmValue: document.getElementById("locKmValue"),
+        kmNote: document.getElementById("locKmNote"),
+        address: document.getElementById("locAddress"),
+        road: document.getElementById("locRoad"),
+        coords: document.getElementById("locCoords"),
+        accuracy: document.getElementById("locAccuracy"),
+        headingWrap: document.getElementById("locHeadingWrap"),
+        heading: document.getElementById("locHeading"),
+        time: document.getElementById("locTime"),
+        mapLink: document.getElementById("locMapLink")
+      };
+      var locState = { tried: false, busy: false, seq: 0 };
+
+      function locSetBusy(busy, statusText) {
+        locState.busy = busy;
+        locEls.btn.disabled = busy;
+        locEls.btnText.textContent = busy ? "מאתר מיקום…" :
+          (locState.tried && !locEls.card.hidden ? "עדכון מיקום" : "שליפת מיקום נוכחי");
+        locEls.status.hidden = !busy;
+        if (statusText) locEls.statusText.textContent = statusText;
+      }
+      function locShowError(msg) {
+        locEls.error.textContent = msg;
+        locEls.error.hidden = false;
+      }
+
+      function fetchJson(url, opts, ms) {
+        opts = opts || {};
+        if (typeof AbortController !== "undefined") {
+          var ctrl = new AbortController();
+          opts.signal = ctrl.signal;
+          setTimeout(function () { ctrl.abort(); }, ms || 12000);
+        }
+        return fetch(url, opts).then(function (res) {
+          if (!res.ok) throw new Error("http " + res.status);
+          return res.json();
+        });
+      }
+      var OVERPASS = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
+      ];
+      function overpass(query, ms) {
+        var attempt = function (i) {
+          return fetchJson(OVERPASS[i], {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: "data=" + encodeURIComponent(query)
+          }, ms).catch(function (err) {
+            if (i + 1 < OVERPASS.length) return attempt(i + 1);
+            throw err;
+          });
+        };
+        return attempt(0);
+      }
+
+      /* geometry helpers (meters, local flat-earth approximation) */
+      function toXY(lat, lon, lat0) {
+        return [lon * 111320 * Math.cos(lat0 * Math.PI / 180), lat * 110540];
+      }
+      function segDistM(lat, lon, a, b) {
+        var p = toXY(lat, lon, lat), u = toXY(a[0], a[1], lat), v = toXY(b[0], b[1], lat);
+        var dx = v[0] - u[0], dy = v[1] - u[1];
+        var len2 = dx * dx + dy * dy;
+        var t = len2 ? ((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / len2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        var cx = u[0] + t * dx - p[0], cy = u[1] + t * dy - p[1];
+        return { dist: Math.sqrt(cx * cx + cy * cy), t: t };
+      }
+      function lineDistM(lat, lon, pts) {
+        var best = Infinity;
+        for (var i = 0; i + 1 < pts.length; i++) {
+          var d = segDistM(lat, lon, pts[i], pts[i + 1]).dist;
+          if (d < best) best = d;
+        }
+        return best;
+      }
+      function haversineM(a, b) {
+        var R = 6371000, rad = Math.PI / 180;
+        var dLat = (b[0] - a[0]) * rad, dLon = (b[1] - a[1]) * rad;
+        var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(a[0] * rad) * Math.cos(b[0] * rad) *
+          Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * R * Math.asin(Math.sqrt(s));
+      }
+
+      /* Chain the route relation's member ways end-to-end starting from the
+         segment nearest the user, then measure along the chain. Israeli km
+         markers count from the southern (or western) end of the road. */
+      function chainKm(segments, lat, lon) {
+        if (!segments.length) return null;
+        var startIdx = -1, startDist = Infinity;
+        segments.forEach(function (seg, i) {
+          var d = lineDistM(lat, lon, seg.pts);
+          if (d < startDist) { startDist = d; startIdx = i; }
+        });
+        if (startIdx < 0) return null;
+        var byEnd = {};
+        function endKey(p) { return p[0].toFixed(5) + "," + p[1].toFixed(5); }
+        segments.forEach(function (seg, i) {
+          [0, seg.pts.length - 1].forEach(function (e) {
+            var k = endKey(seg.pts[e]);
+            (byEnd[k] = byEnd[k] || []).push({ i: i, end: e === 0 ? 0 : 1 });
+          });
+        });
+        var used = {};
+        used[startIdx] = true;
+        var chain = segments[startIdx].pts.slice();
+        function direction(from, to) {
+          var a = toXY(from[0], from[1], from[0]), b = toXY(to[0], to[1], from[0]);
+          var dx = b[0] - a[0], dy = b[1] - a[1], len = Math.sqrt(dx * dx + dy * dy) || 1;
+          return [dx / len, dy / len];
+        }
+        function extend(atHead) {
+          for (;;) {
+            var joint = atHead ? chain[0] : chain[chain.length - 1];
+            var ref = atHead ? chain[Math.min(1, chain.length - 1)]
+                             : chain[Math.max(0, chain.length - 2)];
+            var want = direction(ref, joint); // direction of travel into the joint
+            var cands = byEnd[endKey(joint)] || [];
+            var best = null, bestScore = -Infinity;
+            cands.forEach(function (c) {
+              if (used[c.i]) return;
+              var pts = segments[c.i].pts;
+              var next = c.end === 0 ? pts[Math.min(1, pts.length - 1)]
+                                     : pts[Math.max(0, pts.length - 2)];
+              var dir = atHead ? direction(next, joint) : direction(joint, next);
+              var score = dir[0] * want[0] + dir[1] * want[1];
+              if (score > bestScore) { bestScore = score; best = c; }
+            });
+            if (!best) return;
+            used[best.i] = true;
+            var pts = segments[best.i].pts.slice();
+            if (atHead) {
+              if (best.end === 0) pts.reverse();
+              chain = pts.slice(0, -1).concat(chain);
+            } else {
+              if (best.end === 1) pts.reverse();
+              chain = chain.concat(pts.slice(1));
+            }
+          }
+        }
+        extend(false);
+        extend(true);
+        var total = 0, cumAt = 0, bestDist = Infinity;
+        for (var i = 0; i + 1 < chain.length; i++) {
+          var segLen = haversineM(chain[i], chain[i + 1]);
+          var hit = segDistM(lat, lon, chain[i], chain[i + 1]);
+          if (hit.dist < bestDist) { bestDist = hit.dist; cumAt = total + hit.t * segLen; }
+          total += segLen;
+        }
+        if (total < 3000) return null; // too fragmentary to trust
+        var first = chain[0], last = chain[chain.length - 1];
+        var latSpanKm = Math.abs(last[0] - first[0]) * 110.54;
+        var lonSpanKm = Math.abs(last[1] - first[1]) * 111.32 *
+          Math.cos(lat * Math.PI / 180);
+        var kmM = cumAt;
+        if (latSpanKm >= lonSpanKm) { if (first[0] > last[0]) kmM = total - cumAt; }
+        else if (first[1] > last[1]) kmM = total - cumAt;
+        return { km: kmM / 1000, dist: bestDist, lengthKm: total / 1000 };
+      }
+
+      function headingText(deg) {
+        var dirs = ["צפון", "צפון־מזרח", "מזרח", "דרום־מזרח",
+                    "דרום", "דרום־מערב", "מערב", "צפון־מערב"];
+        return "לכיוון " + dirs[Math.round(deg / 45) % 8];
+      }
+
+      function locate() {
+        if (locState.busy) return;
+        locState.tried = true;
+        locEls.error.hidden = true;
+        if (!navigator.geolocation) {
+          locShowError("הדפדפן אינו תומך בשליפת מיקום, או שהדף אינו נטען בחיבור מאובטח.");
+          return;
+        }
+        var seq = ++locState.seq;
+        locSetBusy(true, "מאתר מיקום…");
+        navigator.geolocation.getCurrentPosition(function (pos) {
+          if (seq !== locState.seq) return;
+          locSetBusy(false);
+          showFix(pos, seq);
+        }, function (err) {
+          if (seq !== locState.seq) return;
+          locSetBusy(false);
+          if (err.code === 1) {
+            locShowError("הרשאת המיקום נדחתה. כדי לשלוף מיקום, אפשרו גישה למיקום בהגדרות הדפדפן או המכשיר, ונסו שוב.");
+          } else if (err.code === 3) {
+            locShowError("שליפת המיקום התארכה מדי. ודאו שה־GPS פעיל ונסו שוב, רצוי תחת כיפת השמיים.");
+          } else {
+            locShowError("המכשיר לא הצליח לקבוע מיקום כרגע. ודאו שה־GPS פעיל ונסו שוב, רצוי תחת כיפת השמיים.");
+          }
+        }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+      }
+
+      function showFix(pos, seq) {
+        var lat = pos.coords.latitude, lon = pos.coords.longitude;
+        var acc = pos.coords.accuracy;
+        locEls.card.hidden = false;
+        locEls.headline.textContent = "המיקום הנוכחי";
+        locEls.km.hidden = true;
+        locEls.address.textContent = "מתרגם לכתובת…";
+        locEls.road.textContent = "בודק…";
+        locEls.coords.textContent = lat.toFixed(6) + ", " + lon.toFixed(6);
+        locEls.accuracy.textContent = "±" + Math.round(acc) + " מ׳" +
+          (acc > 50 ? " — דיוק נמוך, זהירות" : "");
+        if (pos.coords.heading != null && !isNaN(pos.coords.heading) &&
+            pos.coords.speed != null && pos.coords.speed > 1) {
+          locEls.heading.textContent = headingText(pos.coords.heading) +
+            " · " + Math.round(pos.coords.speed * 3.6) + " קמ״ש";
+          locEls.headingWrap.hidden = false;
+        } else {
+          locEls.headingWrap.hidden = true;
+        }
+        var when = new Date(pos.timestamp);
+        locEls.time.textContent = when.toLocaleTimeString("he-IL",
+          { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        locEls.mapLink.href = "https://www.google.com/maps/search/?api=1&query=" +
+          lat.toFixed(6) + "," + lon.toFixed(6);
+        locSetBusy(false);
+
+        var roadInfo = { ref: null, name: null, dist: null, addressRoad: null };
+        function refreshHeadline() {
+          if (roadInfo.ref) {
+            var onRoad = roadInfo.dist != null &&
+              roadInfo.dist <= Math.min(120, Math.max(50, acc + 25));
+            locEls.headline.textContent = (onRoad ? "כביש " : "סמוך לכביש ") +
+              roadInfo.ref +
+              (roadInfo.name && roadInfo.name !== "כביש " + roadInfo.ref
+                ? " – " + roadInfo.name : "");
+            locEls.road.textContent = "כביש " + roadInfo.ref +
+              (roadInfo.name ? " (" + roadInfo.name + ")" : "") +
+              (roadInfo.dist != null && roadInfo.dist > 25
+                ? " · במרחק כ־" + Math.round(roadInfo.dist) + " מ׳" : "");
+          } else if (roadInfo.addressRoad) {
+            locEls.headline.textContent = roadInfo.addressRoad;
+            locEls.road.textContent = roadInfo.addressRoad;
+          }
+        }
+
+        /* nearby address in Hebrew (Nominatim reverse) */
+        fetchJson("https://nominatim.openstreetmap.org/reverse?format=jsonv2" +
+          "&lat=" + lat + "&lon=" + lon +
+          "&zoom=18&addressdetails=1&accept-language=he", {}, 12000)
+          .then(function (data) {
+            if (seq !== locState.seq) return;
+            var a = (data && data.address) || {};
+            roadInfo.addressRoad = a.road || null;
+            var street = a.road ? a.road + (a.house_number ? " " + a.house_number : "") : null;
+            var place = a.city || a.town || a.village || a.municipality || a.hamlet || null;
+            var parts = [street, a.neighbourhood || a.suburb, place]
+              .filter(function (x, i, arr) { return x && arr.indexOf(x) === i; });
+            locEls.address.textContent = parts.length ? parts.join(", ")
+              : (data && data.display_name) || "לא נמצאה כתובת קרובה";
+            refreshHeadline();
+          })
+          .catch(function () {
+            if (seq !== locState.seq) return;
+            locEls.address.textContent = "לא ניתן לתרגם לכתובת כרגע (אין רשת?) — הקואורדינטות תקפות";
+          });
+
+        /* nearest numbered road, then km estimate along its route */
+        var q = "[out:json][timeout:20];" +
+          "way(around:150," + lat + "," + lon + ')[\"highway\"][\"ref\"];out tags geom;';
+        overpass(q, 20000).then(function (data) {
+          if (seq !== locState.seq) return;
+          var best = null;
+          ((data && data.elements) || []).forEach(function (el) {
+            if (!el.geometry || !el.tags || !el.tags.ref) return;
+            var pts = el.geometry.map(function (g) { return [g.lat, g.lon]; });
+            var d = lineDistM(lat, lon, pts);
+            if (!best || d < best.dist) {
+              best = { ref: String(el.tags.ref).split(";")[0].trim(),
+                       name: el.tags.name || null, dist: d };
+            }
+          });
+          if (!best) {
+            if (!roadInfo.addressRoad) locEls.road.textContent = "לא זוהה כביש ממוספר בקרבת מקום";
+            else refreshHeadline();
+            return;
+          }
+          roadInfo.ref = best.ref;
+          roadInfo.name = best.name;
+          roadInfo.dist = best.dist;
+          refreshHeadline();
+          var onRoad = best.dist <= Math.min(120, Math.max(50, acc + 25));
+          if (!onRoad || !/^[0-9A-Za-z\u05d0-\u05ea][0-9A-Za-z\u05d0-\u05ea \-]*$/.test(best.ref)) return;
+          locEls.km.hidden = false;
+          locEls.kmValue.textContent = "מחשב ק״מ משוער…";
+          locEls.kmNote.textContent = "ק״מ משוער — לאמת מול אבן הק״מ / השילוט בשטח";
+          var rq = '[out:json][timeout:25];relation["route"="road"]["ref"="' +
+            best.ref + '"];out geom;';
+          return overpass(rq, 30000).then(function (rel) {
+            if (seq !== locState.seq) return;
+            var result = null;
+            ((rel && rel.elements) || []).forEach(function (el) {
+              var members = (el.members || []).filter(function (m) {
+                return m.type === "way" && m.geometry && m.geometry.length > 1;
+              }).map(function (m) {
+                return { role: m.role || "",
+                         pts: m.geometry.map(function (g) { return [g.lat, g.lon]; }) };
+              });
+              var fwd = members.filter(function (m) { return m.role !== "backward"; });
+              var cand = chainKm(fwd, lat, lon);
+              if (!cand || cand.dist > 250) cand = chainKm(members, lat, lon);
+              if (cand && cand.dist <= 250 &&
+                  (!result || cand.lengthKm > result.lengthKm)) result = cand;
+            });
+            if (result) {
+              locEls.kmValue.textContent = "ק״מ משוער: " + result.km.toFixed(1);
+            } else {
+              locEls.kmValue.textContent = "לא ניתן היה להעריך ק״מ מהמפה";
+              locEls.kmNote.textContent = "לאמת את הק״מ מול אבן הק״מ / השילוט בשטח";
+            }
+          }).catch(function () {
+            if (seq !== locState.seq) return;
+            locEls.kmValue.textContent = "לא ניתן היה להעריך ק״מ מהמפה";
+            locEls.kmNote.textContent = "לאמת את הק״מ מול אבן הק״מ / השילוט בשטח";
+          });
+        }).catch(function () {
+          if (seq !== locState.seq) return;
+          if (!roadInfo.addressRoad) {
+            locEls.road.textContent = "לא ניתן לבדוק כביש כרגע (אין רשת?)";
+          } else refreshHeadline();
+        });
+      }
+      locEls.btn.addEventListener("click", locate);
 
       buildChips();
       render();
