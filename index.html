@@ -17,6 +17,8 @@
     <meta name="apple-mobile-web-app-title" content="חנ״א" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>חיפוש סעיפי עבירות – חנ״א</title>
+    <meta name="author" content="אבישי רוטמן" />
+    <meta name="copyright" content="© 2026 אבישי רוטמן. כל הזכויות שמורות." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&display=swap" rel="stylesheet" />
@@ -1033,7 +1035,20 @@
         border-top: 1px solid var(--line);
         color: var(--ink-2);
         font-size: .85rem;
-        line-height: 1.4;
+        line-height: 1.45;
+        text-align: center;
+      }
+      footer.source p { margin: 0; }
+      footer.source .copyright {
+        margin-top: 6px;
+        color: var(--ink);
+        font-weight: 700;
+      }
+      .disclaimer .disclaimer-copyright {
+        margin: 0 0 18px;
+        font-size: .95rem;
+        font-weight: 700;
+        color: var(--ink-2);
         text-align: center;
       }
       .sr-only {
@@ -1178,7 +1193,10 @@
         </p>
       </section>
 
-      <footer class="source">מקור: חנ״א מהדורה דצמבר 2026 · יש לאמת מול החוברת לפני רישום דו״ח</footer>
+      <footer class="source">
+        <p>מקור: חנ״א מהדורה דצמבר 2026 · יש לאמת מול החוברת לפני רישום דו״ח</p>
+        <p class="copyright">© 2026 אבישי רוטמן · הממשק נבנה על ידי אבישי רוטמן. כל הזכויות שמורות — אין להעתיק, לשכפל או להפיץ את הממשק, כולו או חלקו, ללא אישור מראש ובכתב.</p>
+      </footer>
     </div>
 
     <div class="disclaimer-backdrop" id="disclaimerBackdrop" hidden>
@@ -1205,6 +1223,10 @@
           <p class="disclaimer-source">
             בכל מקרה, לפני רישום דו״ח או קבלת החלטה, מומלץ לפנות למסמכי המקור
             המשטרתיים העדכניים ולאמת מולם את הסעיף, נוסח האישום, הקנס והנקודות.
+          </p>
+          <p class="disclaimer-copyright">
+            © 2026 אבישי רוטמן · הממשק נבנה על ידי אבישי רוטמן. כל הזכויות שמורות —
+            אין להעתיק, לשכפל או להפיץ את הממשק, כולו או חלקו, ללא אישור מראש ובכתב.
           </p>
         </div>
         <button class="disclaimer-accept" id="disclaimerAccept" type="button">הבנתי, אפשר להמשיך</button>
