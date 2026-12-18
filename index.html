@@ -122,7 +122,43 @@
         background: var(--bg);
         padding: 12px 0 8px;
       }
-      .search-field { position: relative; }
+      .search-row { display: flex; gap: 8px; align-items: stretch; }
+      .search-field { position: relative; flex: 1; min-width: 0; }
+      .mic-btn {
+        flex: none;
+        width: 58px;
+        min-height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid var(--navy);
+        border-radius: 14px;
+        background: var(--navy);
+        color: var(--navy-ink);
+        box-shadow: var(--shadow);
+      }
+      .mic-btn svg { width: 27px; height: 27px; }
+      .mic-btn.listening {
+        background: var(--court);
+        border-color: var(--court);
+        color: #ffffff;
+        animation: mic-pulse 1.2s ease-in-out infinite;
+      }
+      @keyframes mic-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(163, 22, 33, .45); }
+        50% { box-shadow: 0 0 0 9px rgba(163, 22, 33, 0); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .mic-btn.listening { animation: none; }
+      }
+      .voice-status {
+        margin: 7px 2px 0;
+        font-weight: 700;
+        font-size: 1rem;
+        color: var(--ink-2);
+      }
+      .voice-status[hidden] { display: none; }
+      .voice-status.error { color: var(--court); }
       .search-field input {
         width: 100%;
         min-height: 58px;
@@ -1120,16 +1156,27 @@
       </header>
 
       <div class="searchbar" id="searchbar">
-        <div class="search-field">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="m20 20-3.8-3.8"></path>
-          </svg>
-          <label class="sr-only" for="q">חיפוש בכל הסעיפים</label>
-          <input id="q" type="search" inputmode="search" autocomplete="off" enterkeyhint="search"
-                 placeholder="חיפוש בכל הסעיפים: סמל / מילה / תקנה / תמרור…" />
-          <button id="clearSearch" class="clear-search" type="button" aria-label="ניקוי החיפוש">×</button>
+        <div class="search-row">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="m20 20-3.8-3.8"></path>
+            </svg>
+            <label class="sr-only" for="q">חיפוש בכל הסעיפים</label>
+            <input id="q" type="search" inputmode="search" autocomplete="off" enterkeyhint="search"
+                   placeholder="חיפוש בכל הסעיפים: סמל / מילה / תיאור העבירה…" />
+            <button id="clearSearch" class="clear-search" type="button" aria-label="ניקוי החיפוש">×</button>
+          </div>
+          <button id="micBtn" class="mic-btn" type="button" aria-pressed="false"
+                  aria-label="חיפוש קולי לפי תיאור העבירה" title="חיפוש קולי לפי תיאור">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" x2="12" y1="19" y2="22"/>
+            </svg>
+          </button>
         </div>
+        <p class="voice-status" id="voiceStatus" role="status" aria-live="polite" hidden></p>
       </div>
 
       <section class="recent" id="recentSection" aria-label="חיפושים אחרונים" hidden>
@@ -1514,6 +1561,8 @@
       var els = {
         q: document.getElementById("q"),
         clearSearch: document.getElementById("clearSearch"),
+        micBtn: document.getElementById("micBtn"),
+        voiceStatus: document.getElementById("voiceStatus"),
         recentSection: document.getElementById("recentSection"),
         recentChips: document.getElementById("recentChips"),
         clearRecent: document.getElementById("clearRecent"),
@@ -1938,6 +1987,197 @@
          typing in the box again brings the search results back. */
       function isSearching() { return state.query.trim() !== ""; }
 
+      /* ---------- search by description (spoken or typed) ----------
+         An officer describes what was seen — "ראיתי נהג אוחז בטלפון
+         בנהיגה" — and the matching sections are ranked best-first.
+         Filler words (ראיתי, נהג, רכב, בנהיגה…) are dropped, everyday
+         wording is mapped to booklet wording through DESC_CONCEPTS
+         (אוחז/מחזיק/מדבר בטלפון → טלפון/דיבורית, שיכור → שיכרות,
+         קורקינט → גלגינוע…), and each record is scored by where the
+         concept terms and the remaining content words land: title
+         first, then section, indictment wording and notes. Camera-
+         chapter duplicates rank below the live-enforcement section,
+         and a driving-instructor section ranks below the regular one
+         unless the description mentions a מורה.
+         Short keyword searches (chips, codes, sign numbers) keep the
+         exact AND search above; description ranking takes over only
+         for a longer phrase, a phrase with description filler, or
+         when the exact search finds nothing. */
+      var DESC_FILLER = {};
+      ("ראיתי ראה ראינו הבחנתי תפסתי עצרתי שוטר מתנדב נהג נהגת רכב בנהיגה " +
+       "נהיגה נסע נוסע נוסעת עבר עברה היה היתה היא הוא אני את של על עם " +
+       "כדי בעת בזמן תוך היום עכשיו כרגע ממש מאוד גם או כי זה זאת אחד " +
+       "אחת איזה משהו שלו שלה שלהם ידי יד ביד ליד לידו מול בין אחרי " +
+       "בדרך בכביש כביש רחוב מקום שם פה כאן כך ככה אז אם כן רק עוד כבר " +
+       "בבוקר בערב בלילה לא בלי ללא").split(" ").forEach(function (w) {
+        DESC_FILLER[norm(w)] = true;
+      });
+      // [trigger words/phrases in the description, [[booklet term, weight], …]]
+      var DESC_CONCEPTS = [
+        [["טלפון", "סלולרי", "סלולארי", "פלאפון", "דיבורית", "אוחז", "אחז",
+          "מחזיק", "מדבר בטלפון", "וואטסאפ", "הודעה", "מסך"],
+         [["טלפון", 1], ["דיבורית", .7]]],
+        [["מסרון", "הודעת טקסט", "סמס"], [["מסרון", 1]]],
+        [["חגורה", "חגור", "חגורת", "חגורות"], [["חגור", 1], ["חגורת", .9]]],
+        [["רמזור", "אור אדום", "באדום", "אדום"],
+         [["אור אדום", 1], ["רמזור", .9]]],
+        [["מהירות", "מהר", "טס", "קמ\"ש", "מופרזת"], [["מהירות", 1]]],
+        [["עקיפה", "עקף", "עוקף", "עקיפות"], [["עקיפ", 1]]],
+        [["חנייה", "חניה", "חנה", "חונה", "החנה", "חניות"],
+         [["חני", .9], ["החני", .9], ["עצירת רכב", .5]]],
+        [["נכה", "נכים"],
+         [["במקום המיועד לנכה", 2.2], ["מיועד לנכה", 1.15],
+          ["נכה", 1], ["נכים", .9]]],
+        [["קסדה", "קסדת", "קסדות"], [["קסד", 1]]],
+        [["מדרכה", "מדרכות"], [["מדרכ", 1]]],
+        [["מעבר חציה", "מעבר חצייה", "חציה", "חצייה", "הולך רגל",
+          "הולכי רגל", "הולכת רגל"],
+         [["מעבר חציה", 1], ["הולך", .7], ["הולכי", .7]]],
+        [["שכרות", "שיכור", "שיכרות", "שיכורה", "אלכוהול", "ינשוף", "שתה"],
+         [["שיכרות", 1.15], ["ינשוף", .8], ["אלכוהול", .3], ["נשיפה", .6]]],
+        [["סמים", "מסומם", "מסוממת"], [["סמים", 1]]],
+        [["סירב", "סירוב", "מסרב", "מסרבת"], [["סירוב", 1]]],
+        [["צמיג", "צמיגים", "פנצ'ר"], [["צמיג", 1], ["תקינות", .45]]],
+        [["פנס", "פנסים", "אור שרוף", "אורות", "תאורה"],
+         [["פנס", 1], ["אורות", .6]]],
+        [["ליקוי", "ליקויים", "תקינות", "לא תקין", "בלמים", "מגבים",
+          "מראה", "צופר", "רעש"],
+         [["ליקוי", .9], ["אינו תקין", .9], ["תקינות", .7]]],
+        [["משקל", "מטען", "עומס", "העמיס", "חריגת משקל", "עמוס"],
+         [["משקל", .9], ["מטען", .9]]],
+        [["אופניים חשמליים", "אופניים חשמליות", "גלגינוע", "קורקינט"],
+         [["אופניים חשמליים", 1], ["גלגינוע", .95]]],
+        [["אופניים"], [["אופניים", .8]]],
+        [["זכות קדימה", "זכות הקדימה", "לא נתן זכות", "חתך"],
+         [["זכות קדימה", 1]]],
+        [["עצור", "לא עצר", "תמרור עצור"], [["עצור", 1], ["עצירה", .6]]],
+        [["קו הפרדה", "קו לבן", "רצוף", "חצה קו"],
+         [["קו הפרדה רצוף", 1], ["קו הפרדה", .8]]],
+        [["רישיון", "רשיון", "רישיונות"], [["רשיון", 1]]],
+        [["ביטוח"], [["ביטוח", 1]]],
+        [["לוחית", "לוחיות", "מספר רישוי"], [["לוחית", 1]]],
+        [["איתות", "אותת", "לאותת", "וינקר", "מאותת"], [["אות", .8]]],
+        [["סטה", "סטייה", "סטיה", "נתיב"],
+         [["סטייה", .9], ["סטיה", .9], ["נתיב", .6]]],
+        [["ילד", "ילדים", "ילדה", "תינוק", "פעוט", "כיסא בטיחות",
+          "מושב בטיחות"],
+         [["הסעת ילד", 1], ["ילד", .9]]],
+        [["אופנוע", "אופנועים"], [["אופנוע", .9]]],
+        [["משאית", "משאיות", "רכב כבד"], [["משאית", .8], ["מסחרי", .5]]],
+        [["אוטובוס"], [["אוטובוס", .9]]],
+        [["מונית"], [["מונית", .9]]],
+        [["שוליים", "שול הדרך", "בשול"], [["שול", .8]]],
+        [["צומת"], [["צומת", .7]]],
+        [["פנייה", "פנה", "פניה", "פרסה"], [["פנייה", .8], ["פניה", .8]]],
+        [["תמרור"], [["תמרור", .7]]],
+        [["חסם", "חסימה", "חוסם"], [["חסימ", .8], ["חוסם", .8]]],
+        [["גרור", "גרירה", "נגרר", "גרר"], [["גרור", .8], ["גריר", .8]]],
+        [["טכוגרף", "שעות נהיגה"], [["טכוגרף", .9]]],
+        [["נהג חדש", "נהגת חדשה"], [["נהג חדש", 1]]],
+        [["תלתן", "תלת\"ן", "השבתה", "השבתת", "שימוע"],
+         [["תלתן", 1], ["השבתה", .9], ["שימוע", .9]]]
+      ].map(function (c) {
+        return {
+          triggers: c[0].map(norm),
+          targets: c[1].map(function (t) { return [norm(t[0]), t[1]]; })
+        };
+      });
+
+      function descVariants(tok) {
+        // בחנייה / הרמזור / והקסדה / בטלפון → also try without prefixes.
+        var vs = [tok], rest = tok;
+        for (var i = 0; i < 2 && rest.length > 2; i++) {
+          if ("והבלמשכ".indexOf(rest.charAt(0)) === -1) break;
+          rest = rest.slice(1);
+          vs.push(rest);
+        }
+        return vs;
+      }
+      function descFieldScore(rec, term) {
+        var s = 0;
+        if (rec.nTitle.indexOf(term) !== -1) s += 100;
+        if (rec.nSection.indexOf(term) !== -1) s += 55;
+        if (rec.nTpl && rec.nTpl.indexOf(term) !== -1) s += 45;
+        if (rec.nChk && rec.nChk.indexOf(term) !== -1) s += 40;
+        if (rec.nTalan && rec.nTalan.indexOf(term) !== -1) s += 70;
+        if (rec.nIndictment.indexOf(term) !== -1) s += 38;
+        if (rec.nNotes.indexOf(term) !== -1) s += 16;
+        if (rec.nChapter.indexOf(term) !== -1) s += 10;
+        return s;
+      }
+      // Returns {list, tokens, top, concepts} or null when the text
+      // carries no usable description signal.
+      function describeSearch(qNorm, tokens, strictKeys) {
+        var matched = [];
+        DESC_CONCEPTS.forEach(function (concept) {
+          var hit = concept.triggers.some(function (tr) {
+            if (tr.indexOf(" ") !== -1) return qNorm.indexOf(tr) !== -1;
+            return tokens.some(function (tok) {
+              return descVariants(tok).indexOf(tr) !== -1;
+            });
+          });
+          if (hit) matched.push(concept);
+        });
+        var content = tokens.filter(function (tok) {
+          return tok.length > 1 && !DESC_FILLER[tok] && !/^\d+$/.test(tok);
+        });
+        if (!matched.length && !content.length) return null;
+        var out = [];
+        records.forEach(function (rec) {
+          var s = 0, titleSignals = 0;
+          matched.forEach(function (concept) {
+            var best = 0, inTitle = false;
+            concept.targets.forEach(function (t) {
+              var fs = descFieldScore(rec, t[0]) * t[1];
+              if (fs > best) best = fs;
+              if (rec.nTitle.indexOf(t[0]) !== -1) inTitle = true;
+            });
+            s += best;
+            if (inTitle) titleSignals++;
+          });
+          content.forEach(function (tok) {
+            var g = 0, inTitle = false;
+            descVariants(tok).forEach(function (v) {
+              if (v.length < 2) return;
+              if (rec.nTitle.indexOf(v) !== -1) { g = Math.max(g, 34); inTitle = true; }
+              else if (rec.nSection.indexOf(v) !== -1) g = Math.max(g, 20);
+              else if (rec.nIndictment.indexOf(v) !== -1) g = Math.max(g, 13);
+              else if (rec.nNotes.indexOf(v) !== -1) g = Math.max(g, 6);
+            });
+            s += g;
+            if (inTitle) titleSignals++;
+          });
+          if (content.length >= 2 &&
+              rec.nTitle.indexOf(content.join(" ")) !== -1) s += 60;
+          if (titleSignals >= 2) s += Math.min(90, 45 * (titleSignals - 1));
+          if (s <= 0) return;
+          if (rec.chapterIdx === 9) s *= .82; // camera chapter
+          if (rec.nTitle.indexOf("מורה") !== -1 &&
+              qNorm.indexOf("מורה") === -1) s *= .55;
+          if (strictKeys && strictKeys[rec.key]) s += 90;
+          out.push({ rec: rec, score: s });
+        });
+        if (!out.length) return null;
+        out.sort(function (a, b) {
+          return b.score - a.score || a.rec.idx - b.rec.idx;
+        });
+        var top = out[0].score;
+        if (!matched.length && top < 34) return null;
+        var floor = Math.max(28, top * .32);
+        var list = out.filter(function (x) { return x.score >= floor; })
+                      .slice(0, 24)
+                      .map(function (x) { return x.rec; });
+        var hl = content.slice();
+        matched.forEach(function (concept) {
+          concept.targets.forEach(function (t) {
+            t[0].split(" ").forEach(function (w) {
+              if (w.length > 1 && hl.indexOf(w) === -1) hl.push(w);
+            });
+          });
+        });
+        return { list: list, tokens: hl, top: top, concepts: matched.length };
+      }
+
       function compute() {
         var qNorm = norm(state.query);
         var tokens = qNorm ? qNorm.split(" ") : [];
@@ -1954,10 +2194,26 @@
             out.push({ rec: rec, score: 0 });
           }
         });
-        if (tokens.length) {
-          out.sort(function (a, b) { return b.score - a.score || a.rec.idx - b.rec.idx; });
+        if (!tokens.length) {
+          return { list: out.map(function (x) { return x.rec; }), tokens: tokens };
         }
-        return { list: out.map(function (x) { return x.rec; }), tokens: tokens };
+        out.sort(function (a, b) { return b.score - a.score || a.rec.idx - b.rec.idx; });
+        var strictList = out.map(function (x) { return x.rec; });
+
+        // Description ranking for a spoken/typed description; short
+        // keyword, code and sign searches stay on the exact search.
+        var hasDigit = tokens.some(function (t) { return /\d/.test(t); });
+        var hasFiller = tokens.some(function (t) { return DESC_FILLER[t]; });
+        if (tokens.length >= 3 || hasFiller || strictList.length === 0) {
+          var strictKeys = {};
+          strictList.forEach(function (rec) { strictKeys[rec.key] = true; });
+          var desc = describeSearch(qNorm, tokens, strictKeys);
+          if (desc && desc.list.length && (!hasDigit || desc.concepts > 0) &&
+              (strictList.length === 0 || tokens.length >= 3 || hasFiller)) {
+            return { list: desc.list, tokens: desc.tokens, described: true };
+          }
+        }
+        return { list: strictList, tokens: tokens };
       }
 
       /* ---------- rendering ---------- */
@@ -2695,7 +2951,7 @@
           els.results.innerHTML =
             '<div class="empty"><p class="empty-title">' +
             ((!searching && state.view === "favs") ? "לא נמצא סעיף מתאים במועדפים" : "לא נמצא סעיף מתאים בכל הסעיפים") + "</p>" +
-            "<p>נסו מילה אחרת מהתיאור, סמל סעיף, מספר תקנה או מספר תמרור — או נקו את החיפוש.</p>" +
+            "<p>נסו לתאר את העבירה במילים או בלחיצה על המיקרופון, או חפשו סמל סעיף, מספר תקנה או מספר תמרור.</p>" +
             '<button type="button" id="emptyClear">ניקוי חיפוש</button></div>';
           document.getElementById("emptyClear").addEventListener("click", clearAll);
           return;
@@ -2703,9 +2959,12 @@
 
         els.count.innerHTML = ((!searching && state.view === "favs")
             ? total + (total === 1 ? " סעיף במועדפים" : " סעיפים במועדפים")
-            : searching
-              ? total + (total === 1 ? " תוצאה מכל הסעיפים" : " תוצאות מכל הסעיפים")
-              : total + (total === 1 ? " תוצאה" : " תוצאות")) +
+            : searching && res.described
+              ? total + (total === 1 ? " סעיף מתאים לתיאור" : " סעיפים מתאימים לתיאור") +
+                " · המתאים ביותר ראשון"
+              : searching
+                ? total + (total === 1 ? " תוצאה מכל הסעיפים" : " תוצאות מכל הסעיפים")
+                : total + (total === 1 ? " תוצאה" : " תוצאות")) +
           (visible.length < total
             ? ' <span class="showing">(מוצגות ' + visible.length + " ראשונות)</span>"
             : "");
@@ -2728,6 +2987,7 @@
 
       /* ---------- interactions ---------- */
       function setQuery(v) {
+        voiceSay(""); // a new search supersedes any voice status message
         state.query = v;
         els.q.value = v;
         state.locationOpen = false;
@@ -2757,6 +3017,7 @@
       }
 
       els.q.addEventListener("input", function () {
+        voiceSay("");
         state.query = els.q.value;
         // Typing again means searching again: results replace the
         // location view that was opened over the previous query.
@@ -2787,6 +3048,115 @@
         if (recentTimer) { clearTimeout(recentTimer); recentTimer = null; }
         setQuery("");
         els.q.focus();
+      });
+
+      /* ---------- voice search by description ----------
+         Web Speech API in Hebrew (he-IL): the officer taps the
+         microphone and describes the offense; the transcript lands
+         in the search box and runs the description ranking above.
+         When the recognizer offers alternatives, the one whose
+         description matches the booklet best is used. Browsers
+         without speech recognition (or without microphone
+         permission) get a short message and can type the
+         description instead — typed descriptions rank the same. */
+      var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      var recog = null, listening = false, voiceGotFinal = false, voiceErrored = false;
+      function voiceSay(msg, isError) {
+        els.voiceStatus.hidden = !msg;
+        els.voiceStatus.textContent = msg || "";
+        els.voiceStatus.className = "voice-status" + (isError ? " error" : "");
+      }
+      function voiceUi(on) {
+        listening = on;
+        els.micBtn.className = "mic-btn" + (on ? " listening" : "");
+        els.micBtn.setAttribute("aria-pressed", on ? "true" : "false");
+        els.micBtn.setAttribute("aria-label", on
+          ? "מקשיב — לחצו כדי לעצור"
+          : "חיפוש קולי לפי תיאור העבירה");
+      }
+      function bestTranscript(alternatives) {
+        var best = alternatives[0], bestScore = -1;
+        alternatives.forEach(function (text) {
+          var qNorm = norm(text);
+          var desc = qNorm
+            ? describeSearch(qNorm, qNorm.split(" "), null) : null;
+          var s = desc ? desc.top : 0;
+          if (s > bestScore) { bestScore = s; best = text; }
+        });
+        return best;
+      }
+      els.micBtn.addEventListener("click", function () {
+        if (listening) {
+          if (recog) { try { recog.stop(); } catch (e) { /* already stopped */ } }
+          return;
+        }
+        if (!SpeechRec) {
+          voiceSay("הדפדפן לא תומך בחיפוש קולי — אפשר להקליד את התיאור בשדה החיפוש.", true);
+          els.q.focus();
+          return;
+        }
+        voiceGotFinal = false;
+        voiceErrored = false;
+        recog = new SpeechRec();
+        recog.lang = "he-IL";
+        recog.interimResults = true;
+        recog.maxAlternatives = 3;
+        recog.continuous = false;
+        recog.onstart = function () {
+          voiceUi(true);
+          voiceSay("מקשיב… תארו את העבירה, למשל: ״נהג אוחז בטלפון בנהיגה״");
+        };
+        recog.onresult = function (ev) {
+          var interim = "";
+          for (var i = ev.resultIndex; i < ev.results.length; i++) {
+            var result = ev.results[i];
+            if (result.isFinal) {
+              var alternatives = [];
+              for (var j = 0; j < result.length; j++) {
+                alternatives.push(result[j].transcript);
+              }
+              var text = bestTranscript(alternatives).replace(/\s+/g, " ").trim();
+              if (!text) continue;
+              voiceGotFinal = true;
+              voiceSay("");
+              setQuery(text);
+              recordSearch(text);
+              els.q.blur();
+            } else {
+              interim += result[0].transcript;
+            }
+          }
+          if (interim && !voiceGotFinal) els.q.value = interim;
+        };
+        recog.onerror = function (ev) {
+          voiceErrored = true;
+          if (ev.error === "aborted") { voiceSay(""); return; }
+          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+            voiceSay("אין הרשאה למיקרופון — אפשר לאשר בהגדרות הדפדפן, או להקליד את התיאור.", true);
+          } else if (ev.error === "no-speech") {
+            voiceSay("לא נשמע דיבור — נסו שוב, או הקלידו את התיאור.", true);
+          } else if (ev.error === "audio-capture") {
+            voiceSay("לא נמצא מיקרופון — אפשר להקליד את התיאור בשדה החיפוש.", true);
+          } else if (ev.error === "network") {
+            voiceSay("שירות הזיהוי הקולי לא זמין כרגע — אפשר להקליד את התיאור.", true);
+          } else {
+            voiceSay("הזיהוי הקולי נכשל — נסו שוב, או הקלידו את התיאור.", true);
+          }
+        };
+        recog.onend = function () {
+          voiceUi(false);
+          recog = null;
+          if (!voiceGotFinal) {
+            els.q.value = state.query; // drop any interim transcript
+            if (!voiceErrored) voiceSay("");
+          }
+        };
+        try {
+          recog.start();
+        } catch (e) {
+          voiceUi(false);
+          voiceSay("הזיהוי הקולי נכשל — נסו שוב, או הקלידו את התיאור.", true);
+        }
       });
       els.viewAll.addEventListener("click", function () { if (state.view !== "all") setView("all"); });
       els.viewFavs.addEventListener("click", function () { if (state.view !== "favs") setView("favs"); });
