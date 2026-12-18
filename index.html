@@ -1160,7 +1160,7 @@
       <section id="locationView" hidden aria-label="מיקום נוכחי">
         <h2 class="templates-title">מיקום נוכחי</h2>
         <p class="templates-intro">
-          שליפת מיקום המכשיר לכתיבת נסיבות הדו״ח: כתובת קרובה, כביש, ק״מ משוער ומפת GovMap.
+          שליפת מיקום המכשיר לכתיבת נסיבות הדו״ח: כתובת קרובה, כביש וק״מ לפי אבן הק״מ הקרובה ביותר על הכביש, ומפת GovMap.
         </p>
         <button class="loc-btn" id="locBtn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.8"/></svg>
@@ -1218,8 +1218,9 @@
         </div>
         <p class="loc-privacy">
           המיקום אינו נשמר בממשק. הקואורדינטות נשלחות רק לשירותי מפות
-          מבוססי OpenStreetMap כדי לתרגם אותן לכתובת, לכביש ולק״מ,
-          ול-GovMap (המרכז למיפוי ישראל) כדי להציג את המפה במיקום הנוכחי.
+          מבוססי OpenStreetMap כדי לתרגם אותן לכתובת ולכביש,
+          ול-GovMap (המרכז למיפוי ישראל) כדי לאתר את אבן הק״מ הקרובה
+          ביותר ולהציג את המפה במיקום הנוכחי.
         </p>
       </section>
 
@@ -2883,9 +2884,11 @@
 
       /* ---------- current location (device GPS only, no manual search) ----------
          Coordinates go only to OpenStreetMap services (Nominatim for the
-         nearby address, Overpass for the numbered road + km estimate) and
-         are never stored. The km figure is the distance along the road's
-         mapped route from its southern/western end — an estimate, always
+         nearby address, Overpass for the numbered road) and to GovMap
+         (nearest km stone + map), and are never stored. The km figure
+         is the nearest km stone on the road; only when no stone is
+         found does it fall back to the distance along the road's mapped
+         route from its southern/western end — an estimate, always
          labeled as such; the roadside km stone wins. */
       var locEls = {
         btn: document.getElementById("locBtn"),
@@ -2940,7 +2943,7 @@
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
       var govmapState = { script: "idle", created: false, loaded: false,
-                          failed: false, itm: null };
+                          failed: false, itm: null, onLoaded: null };
 
       /* WGS84 (GPS) -> ITM (EPSG:2039): inverse Helmert datum shift
          (Israel 1993 -> WGS 84 towgs84 parameters, applied in reverse),
@@ -3052,6 +3055,11 @@
               locEls.govmapLink.hidden = true;
               locEls.govmapStatus.hidden = true;
               if (govmapState.itm) govmapApply(govmapState.itm);
+              /* a pending fix may be waiting to query the km-stone
+                 layers through the embedded map (getLayerData) */
+              if (govmapState.onLoaded) {
+                try { govmapState.onLoaded(); } catch (e) {}
+              }
             },
             onError: function () {
               govmapState.loaded = false;
@@ -3159,20 +3167,27 @@
         "https://overpass-api.de/api/interpreter",
         "https://lz4.overpass-api.de/api/interpreter",
         "https://z.overpass-api.de/api/interpreter",
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter"
       ];
-      /* Race every mirror in parallel (GET) and take the first JSON
-         answer, aborting the rest. Sequential retries meant one slow
-         mirror (15-30 s timeouts, several in a row) left the road
-         number and km blank long after the address was already shown;
-         the mirrors are individually flaky, so the race is what makes
-         the lookup land at all. */
+      /* Race the primary mirrors in parallel (GET) and take the first
+         JSON answer, aborting the rest; the remaining mirrors are only
+         asked if every primary fails, so the device coordinates are
+         not broadcast to every operator at once. Sequential retries
+         meant one slow mirror (15-30 s timeouts, several in a row)
+         left the road number and km blank long after the address was
+         already shown; the mirrors are individually flaky, so the
+         race is what makes the lookup land at all. */
       function overpass(query, ms) {
+        return overpassRace(OVERPASS.slice(0, 3), query, ms)
+          .catch(function () {
+            return overpassRace(OVERPASS.slice(3), query, ms);
+          });
+      }
+      function overpassRace(mirrors, query, ms) {
         return new Promise(function (resolve, reject) {
-          var pending = OVERPASS.length, settled = false, ctrls = [];
-          OVERPASS.forEach(function (base) {
+          var pending = mirrors.length, settled = false, ctrls = [];
+          mirrors.forEach(function (base) {
             var opts = {};
             if (typeof AbortController !== "undefined") {
               var ctrl = new AbortController();
@@ -3417,14 +3432,50 @@
         updateGovmap(lat, lon);
         locSetBusy(false);
 
-        /* Headline: "כביש <מספר> · ק״מ <משוער>" whenever a numbered road
-           is known — while computing it says so, and if the estimate
-           truly fails it says "ק״מ לא זמין" explicitly; it never falls
-           back to the road number alone. Only with no numbered road is
-           the headline the nearby street/address. */
+        /* Headline: "כביש <מספר> · ק״מ <ערך>" whenever a numbered road
+           is known. The km value is the nearest km stone (אבן ק״מ) on
+           that road from GovMap's stone layers (אבני ק״מ 173, אבני
+           ק״מ כביש 6 200709, נתיבי איילון 200708); only if no stone
+           is found does it fall back to the along-road estimate, and
+           if that truly fails it says "ק״מ לא זמין" explicitly — it
+           never falls back to the road number alone. Only with no
+           numbered road is the headline the nearby street/address. */
         var roadInfo = { ref: null, name: null, dist: null, addressRoad: null,
-                         km: null, kmState: "unknown" };
+                         km: null, kmState: "unknown",
+                         stone: null, stoneState: "pending", stones: [] };
         var kmStarted = false, nearestSettled = false, kmGen = 0;
+        var estimateTimer = null, estimateWaited = false;
+        function fmtKm(v) {
+          return Math.abs(v - Math.round(v)) < 0.05
+            ? String(Math.round(v)) : v.toFixed(1);
+        }
+        function renderKmBox() {
+          if (!roadInfo.ref && roadInfo.kmState === "unknown") {
+            locEls.km.hidden = true;
+            return;
+          }
+          locEls.km.hidden = false;
+          if (roadInfo.stone) {
+            locEls.kmValue.textContent = "אבן ק״מ " + fmtKm(roadInfo.stone.km) +
+              " · במרחק כ־" + Math.round(roadInfo.stone.dist) + " מ׳";
+            locEls.kmNote.textContent =
+              "הק״מ לפי אבן הק״מ הקרובה ביותר על הכביש (GovMap) — לאמת מול השילוט בשטח";
+          } else if (roadInfo.kmState === "done" && roadInfo.km != null) {
+            /* the km figure leads the headline; the box keeps the caution */
+            locEls.kmValue.textContent = "ק״מ משוער";
+            locEls.kmNote.textContent = "לאמת מול אבן הק״מ / השילוט בשטח";
+          } else if (roadInfo.kmState === "unavailable" &&
+                     roadInfo.stoneState !== "pending") {
+            locEls.kmValue.textContent = "ק״מ לא זמין";
+            locEls.kmNote.textContent =
+              "לא ניתן היה לאתר אבן ק״מ קרובה או להעריך ק״מ מהמפה — לאמת מול אבן הק״מ / השילוט בשטח";
+          } else {
+            locEls.kmValue.textContent = roadInfo.stoneState === "pending"
+              ? "מחפש אבן ק״מ קרובה…" : "מחשב ק״מ משוער…";
+            locEls.kmNote.textContent =
+              "לפי אבן הק״מ הקרובה ביותר על הכביש; אם לא תימצא — ק״מ משוער מהמפה";
+          }
+        }
         function refreshHeadline() {
           if (roadInfo.ref) {
             var shortName = roadInfo.name
@@ -3436,27 +3487,30 @@
             var onRoad = roadInfo.dist == null ||
               roadInfo.dist <= Math.min(120, Math.max(50, acc + 25));
             var prefix = (onRoad ? "כביש " : "סמוך לכביש ") + roadInfo.ref + " · ";
-            if (roadInfo.kmState === "done" && roadInfo.km != null) {
+            if (roadInfo.stone) {
+              locEls.headline.textContent = prefix + "ק״מ " + fmtKm(roadInfo.stone.km);
+            } else if (roadInfo.kmState === "done" && roadInfo.km != null) {
               locEls.headline.textContent = prefix + "ק״מ " + roadInfo.km.toFixed(1);
-            } else if (roadInfo.kmState === "unavailable") {
+            } else if (roadInfo.kmState === "unavailable" &&
+                       roadInfo.stoneState !== "pending") {
               locEls.headline.textContent = prefix + "ק״מ לא זמין";
             } else {
-              locEls.headline.textContent = prefix + "מחשב ק״מ משוער…";
+              locEls.headline.textContent = prefix +
+                (roadInfo.stoneState === "pending"
+                  ? "מחפש אבן ק״מ קרובה…" : "מחשב ק״מ משוער…");
             }
           } else if (roadInfo.addressRoad) {
             locEls.headline.textContent = roadInfo.addressRoad +
-              (roadInfo.kmState === "unavailable" ? " · ק״מ לא זמין" : "");
+              (roadInfo.kmState === "unavailable" &&
+               roadInfo.stoneState !== "pending" ? " · ק״מ לא זמין" : "");
             locEls.road.textContent = roadInfo.addressRoad;
           }
+          renderKmBox();
         }
         function kmUnavailable(gen) {
           if (gen != null && gen !== kmGen) return;
           roadInfo.kmState = "unavailable";
           refreshHeadline();
-          locEls.km.hidden = false;
-          locEls.kmValue.textContent = "ק״מ לא זמין";
-          locEls.kmNote.textContent =
-            "לא ניתן היה להעריך ק״מ מהמפה — לאמת מול אבן הק״מ / השילוט בשטח";
         }
         function kmFromRelations(data) {
           var result = null;
@@ -3486,18 +3540,34 @@
           var cand = chainKm(segments, lat, lon);
           return cand && cand.dist <= 500 ? cand : null;
         }
-        /* Km estimate along the road, with fallbacks. Every query is
+        /* Km estimate along the road, with fallbacks — only a fallback
+           now: it runs when the nearest-stone lookup found no stone on
+           this road (or after a short wait for it, so a slow stone
+           lookup never leaves the headline blank). Every query is
            bounded (the way next to the user, or Israel's bounding box):
            an unbounded relation query for a common ref like "4" asks
            Overpass for every such route worldwide and times out. */
         function ensureKm() {
           if (!roadInfo.ref || kmStarted) return;
+          applyStone();
+          if (roadInfo.stone) { refreshHeadline(); return; }
+          if (roadInfo.stoneState === "pending" && !estimateWaited) {
+            estimateWaited = true;
+            refreshHeadline();
+            estimateTimer = setTimeout(function () {
+              estimateTimer = null;
+              if (seq === locState.seq) ensureKm();
+            }, 4000);
+            return;
+          }
+          if (roadInfo.stoneState === "pending" && estimateTimer) return;
+          startEstimate();
+        }
+        function startEstimate() {
+          if (!roadInfo.ref || kmStarted || roadInfo.stone) return;
           kmStarted = true;
           var gen = ++kmGen;
           roadInfo.kmState = "pending";
-          locEls.km.hidden = false;
-          locEls.kmValue.textContent = "מחשב ק״מ משוער…";
-          locEls.kmNote.textContent = "ק״מ משוער — לאמת מול אבן הק״מ / השילוט בשטח";
           refreshHeadline();
           if (!/^[0-9A-Za-z\u05d0-\u05ea][0-9A-Za-z\u05d0-\u05ea \-]*$/.test(roadInfo.ref)) {
             kmUnavailable(gen);
@@ -3534,9 +3604,6 @@
                 roadInfo.km = result.km;
                 roadInfo.kmState = "done";
                 refreshHeadline();
-                /* the km figure leads the headline; the box keeps the caution */
-                locEls.kmValue.textContent = "ק״מ משוער";
-                locEls.kmNote.textContent = "לאמת מול אבן הק״מ / השילוט בשטח";
               } else {
                 runAttempt(n + 1);
               }
@@ -3546,6 +3613,219 @@
             });
           })(0);
         }
+        /* ---------- nearest km stone (אבן ק״מ) from GovMap ----------
+           Layers אבני ק״מ (173, "milestones"), אבני ק״מ כביש 6
+           (200709, "road6_kmstone") and נתיבי איילון (200708,
+           "netiveyayalon" — road 20, its entities carry no road
+           number). Two channels, both best-effort:
+           1. Direct REST: POST /api/layers-catalog/entitiesByPoint
+              with the device point in EPSG:3857, tolerance 2500 and
+              an x-trace-id header (without it the service answers
+              "access denied"). Verified 2026-12-18 from a script:
+              the service also demands a govmap.gov.il Referer, which
+              a browser on any other origin cannot send (the CORS
+              preflight is answered 403), so from this site the call
+              normally fails and the estimate below takes over; it is
+              kept so the stone wins automatically if GovMap ever
+              opens the endpoint to other origins.
+           2. Through the embedded map, once a GovMap token is set:
+              govmap.getLayerData per layer with the ITM point and a
+              2000 m radius — that request runs inside GovMap's own
+              iframe, so it is authorized by the token's domain.
+           A stone counts only on the same road as the identified
+           ref and within 1500 m; the headline then shows its km
+           value and the box its distance. */
+        function normRoad(s) {
+          s = String(s == null ? "" : s).trim().toUpperCase();
+          var m = /^0*(\d+)(.*)$/.exec(s);
+          return m ? m[1] + m[2].trim() : s;
+        }
+        function applyStone() {
+          roadInfo.stone = null;
+          if (!roadInfo.ref) return false;
+          var best = null;
+          roadInfo.stones.forEach(function (st) {
+            if (normRoad(st.road) !== normRoad(roadInfo.ref)) return;
+            if (st.dist > 1500) return;
+            if (!best || st.dist < best.dist) best = st;
+          });
+          roadInfo.stone = best;
+          return !!best;
+        }
+        function addStones(list) {
+          (list || []).forEach(function (st) {
+            var dup = roadInfo.stones.some(function (old) {
+              return normRoad(old.road) === normRoad(st.road) &&
+                old.km === st.km && Math.abs(old.dist - st.dist) < 15;
+            });
+            if (!dup) roadInfo.stones.push(st);
+          });
+          if (applyStone()) {
+            if (estimateTimer) { clearTimeout(estimateTimer); estimateTimer = null; }
+          }
+          refreshHeadline();
+        }
+        function stoneLookupDone() {
+          if (seq !== locState.seq) return;
+          if (roadInfo.stoneState === "pending") {
+            roadInfo.stoneState = roadInfo.stone ? "done" : "failed";
+          }
+          if (estimateTimer) { clearTimeout(estimateTimer); estimateTimer = null; }
+          refreshHeadline();
+          if (!roadInfo.stone) ensureKm();
+        }
+        function stoneFromFields(fields, layerName, dist) {
+          var road = fields['מספר כביש'];
+          if (road == null && layerName === "netiveyayalon") road = "20";
+          var km = parseFloat(fields['אבן ק"מ'] != null
+            ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
+          if (road == null || isNaN(km) || dist == null || isNaN(dist)) return null;
+          return { road: String(road), km: km, dist: dist };
+        }
+        function parseEntitiesByPoint(data) {
+          var out = [];
+          ((data && data.data) || []).forEach(function (layer) {
+            (layer.entities || []).forEach(function (ent) {
+              var fields = {};
+              (ent.fields || []).forEach(function (f) {
+                fields[f.fieldName] = f.fieldValue;
+              });
+              var dist = null;
+              if (ent.centroid && ent.centroid.length >= 2) {
+                /* centroid is EPSG:3857; convert back for a true
+                   ground distance (the service's own "distance" is
+                   in projected units, ~18% too long at this latitude) */
+                var cLon = ent.centroid[0] / 6378137 * 180 / Math.PI;
+                var cLat = (2 * Math.atan(Math.exp(ent.centroid[1] / 6378137)) -
+                  Math.PI / 2) * 180 / Math.PI;
+                dist = haversineM([lat, lon], [cLat, cLon]);
+              } else if (ent.distance != null) {
+                dist = ent.distance * Math.cos(lat * Math.PI / 180);
+              }
+              var st = stoneFromFields(fields, layer.name, dist);
+              if (st) out.push(st);
+            });
+          });
+          return out;
+        }
+        function traceId() {
+          var s = "";
+          try {
+            var buf = new Uint8Array(16);
+            window.crypto.getRandomValues(buf);
+            buf.forEach(function (b) {
+              s += ("0" + b.toString(16)).slice(-2);
+            });
+          } catch (e) {
+            while (s.length < 32) {
+              s += Math.floor(Math.random() * 16).toString(16);
+            }
+          }
+          return s;
+        }
+        function fetchStonesRest() {
+          var rad = Math.PI / 180;
+          var point = [6378137 * lon * rad,
+            6378137 * Math.log(Math.tan(Math.PI / 4 + lat * rad / 2))];
+          return fetchJson(
+            "https://www.govmap.gov.il/api/layers-catalog/entitiesByPoint", {
+              method: "POST",
+              headers: { "Content-Type": "application/json",
+                         "x-trace-id": traceId() },
+              body: JSON.stringify({
+                point: point,
+                layers: [{ layerId: "173" }, { layerId: "200709" },
+                         { layerId: "200708" }],
+                tolerance: 2500,
+                calculateDistance: true,
+                language: "he"
+              })
+            }, 12000).then(function (data) {
+              if (seq !== locState.seq) return;
+              addStones(parseEntitiesByPoint(data));
+            });
+        }
+        function parseLayerData(resp, layerName) {
+          var out = [], itm = govmapState.itm;
+          var entities = (resp && resp.data) || resp || [];
+          if (!Array.isArray(entities)) entities = [entities];
+          entities.forEach(function (ent) {
+            if (!ent) return;
+            var fields = {};
+            if (Array.isArray(ent.fields)) {
+              ent.fields.forEach(function (f) {
+                if (f && f.fieldName != null) fields[f.fieldName] = f.fieldValue;
+              });
+            } else if (ent.fields && typeof ent.fields === "object") {
+              fields = ent.fields;
+            } else if (ent.Fields && typeof ent.Fields === "object") {
+              fields = ent.Fields;
+            }
+            var dist = null;
+            if (ent.distance != null && !isNaN(ent.distance)) {
+              dist = Number(ent.distance);
+            } else if (ent.centroid && itm) {
+              var dx = ent.centroid[0] - itm.x, dy = ent.centroid[1] - itm.y;
+              dist = Math.sqrt(dx * dx + dy * dy);
+            }
+            var st = stoneFromFields(fields, layerName, dist);
+            if (st) out.push(st);
+          });
+          return out;
+        }
+        function fetchStonesViaMap() {
+          if (!GOVMAP_TOKEN || !govmapState.loaded || !govmapState.itm ||
+              !window.govmap ||
+              typeof window.govmap.getLayerData !== "function") {
+            return Promise.reject(new Error("govmap map unavailable"));
+          }
+          var itm = govmapState.itm;
+          var names = ["milestones", "road6_kmstone", "netiveyayalon"];
+          return Promise.all(names.map(function (name) {
+            var call;
+            try {
+              call = window.govmap.getLayerData({
+                LayerName: name,
+                Point: { x: itm.x, y: itm.y },
+                Radius: 2000
+              });
+            } catch (e) { return []; }
+            return Promise.race([
+              Promise.resolve(call),
+              new Promise(function (resolve) {
+                setTimeout(function () { resolve(null); }, 15000);
+              })
+            ]).then(function (resp) {
+              return parseLayerData(resp, name);
+            }).catch(function () { return []; });
+          })).then(function (lists) {
+            if (seq !== locState.seq) return;
+            lists.forEach(addStones);
+          });
+        }
+        function fetchStones() {
+          var viaMapExpected = !!GOVMAP_TOKEN;
+          if (viaMapExpected) {
+            /* the embedded map may still be loading: query the stone
+               layers as soon as it is, and give up waiting after 25 s
+               (the estimate has long since taken over by then) */
+            govmapState.onLoaded = function () {
+              if (seq !== locState.seq) return;
+              fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
+            };
+            setTimeout(stoneLookupDone, 25000);
+            if (govmapState.loaded) {
+              fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
+            }
+          }
+          fetchStonesRest().then(function () {
+            if (!viaMapExpected) stoneLookupDone();
+            else if (roadInfo.stone) stoneLookupDone();
+          }).catch(function () {
+            if (!viaMapExpected) stoneLookupDone();
+          });
+        }
+
         /* The address may name the road without its number ("כביש
            מכבית"): resolve the number from the name at once — headline
            and km start immediately, without waiting for the
@@ -3563,6 +3843,11 @@
             kmUnavailable();
           }
         }
+
+        /* nearest km stone first: it starts now, in parallel with the
+           address and road lookups, and is matched to the road as
+           soon as its number is known */
+        fetchStones();
 
         /* nearby address in Hebrew (Nominatim reverse) */
         fetchJson("https://nominatim.openstreetmap.org/reverse?format=jsonv2" +
@@ -3618,9 +3903,12 @@
           }
           if (roadInfo.ref && roadInfo.ref !== best.ref) {
             /* the way underfoot outranks the name-derived number:
-               restart the km estimate for the corrected road */
+               restart the km lookup for the corrected road (the
+               stones already fetched are re-matched against it) */
             kmStarted = false;
             roadInfo.km = null;
+            roadInfo.kmState = "unknown";
+            roadInfo.stone = null;
           }
           roadInfo.ref = best.ref;
           if (best.name) roadInfo.name = best.name;
