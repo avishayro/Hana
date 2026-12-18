@@ -3153,26 +3153,71 @@
         "https://overpass-api.de/api/interpreter",
         "https://lz4.overpass-api.de/api/interpreter",
         "https://z.overpass-api.de/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter"
       ];
-      var overpassStart = 0; // start from the mirror that answered last time
+      /* Race every mirror in parallel (GET) and take the first JSON
+         answer, aborting the rest. Sequential retries meant one slow
+         mirror (15-30 s timeouts, several in a row) left the road
+         number and km blank long after the address was already shown;
+         the mirrors are individually flaky, so the race is what makes
+         the lookup land at all. */
       function overpass(query, ms) {
-        var attempt = function (n) {
-          var i = (overpassStart + n) % OVERPASS.length;
-          return fetchJson(OVERPASS[i], {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-            body: "data=" + encodeURIComponent(query)
-          }, ms).then(function (data) {
-            overpassStart = i;
-            return data;
-          }).catch(function (err) {
-            if (n + 1 < OVERPASS.length) return attempt(n + 1);
-            throw err;
+        return new Promise(function (resolve, reject) {
+          var pending = OVERPASS.length, settled = false, ctrls = [];
+          OVERPASS.forEach(function (base) {
+            var opts = {};
+            if (typeof AbortController !== "undefined") {
+              var ctrl = new AbortController();
+              ctrls.push(ctrl);
+              opts.signal = ctrl.signal;
+              setTimeout(function () { ctrl.abort(); }, ms);
+            }
+            fetch(base + "?data=" + encodeURIComponent(query), opts)
+              .then(function (res) {
+                if (!res.ok) throw new Error("http " + res.status);
+                return res.json();
+              })
+              .then(function (data) {
+                if (settled) return;
+                settled = true;
+                ctrls.forEach(function (c) { try { c.abort(); } catch (e) {} });
+                resolve(data);
+              })
+              .catch(function () {
+                if (!settled && --pending === 0) {
+                  settled = true;
+                  reject(new Error("overpass unavailable"));
+                }
+              });
           });
-        };
-        return attempt(0);
+        });
+      }
+
+      /* Roads OSM often names without a number in the address
+         ("כביש מכבית" is road 471): map the well-known names so the
+         number — and the km estimate, which is computed by number —
+         shows even before/without the nearest-way lookup. */
+      var KNOWN_ROAD_NAMES = {
+        "מכבית": "471",
+        "איילון": "20",
+        "נתיבי איילון": "20",
+        "חוצה ישראל": "6",
+        "גהה": "4",
+        "החוף": "2",
+        "ירושלים-תל אביב": "1",
+        "תל אביב-ירושלים": "1",
+        "הערבה": "90",
+        "הבקעה": "90"
+      };
+      function roadRefFromName(name) {
+        if (!name) return null;
+        var s = String(name).replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+        var m = /^כביש\s+(\d+[א-ת]?)$/.exec(s);
+        if (m) return m[1];
+        s = s.replace(/^(כביש|דרך)\s+/, "");
+        return KNOWN_ROAD_NAMES[s] || null;
       }
 
       /* geometry helpers (meters, local flat-earth approximation) */
@@ -3373,11 +3418,13 @@
            the headline the nearby street/address. */
         var roadInfo = { ref: null, name: null, dist: null, addressRoad: null,
                          km: null, kmState: "unknown" };
-        var kmStarted = false, nearestSettled = false;
+        var kmStarted = false, nearestSettled = false, kmGen = 0;
         function refreshHeadline() {
           if (roadInfo.ref) {
+            var shortName = roadInfo.name
+              ? roadInfo.name.replace(/^כביש\s+/, "") : null;
             locEls.road.textContent = "כביש " + roadInfo.ref +
-              (roadInfo.name ? " (" + roadInfo.name + ")" : "") +
+              (shortName ? " (" + shortName + ")" : "") +
               (roadInfo.dist != null && roadInfo.dist > 25
                 ? " · במרחק כ־" + Math.round(roadInfo.dist) + " מ׳" : "");
             var onRoad = roadInfo.dist == null ||
@@ -3391,11 +3438,13 @@
               locEls.headline.textContent = prefix + "מחשב ק״מ משוער…";
             }
           } else if (roadInfo.addressRoad) {
-            locEls.headline.textContent = roadInfo.addressRoad;
+            locEls.headline.textContent = roadInfo.addressRoad +
+              (roadInfo.kmState === "unavailable" ? " · ק״מ לא זמין" : "");
             locEls.road.textContent = roadInfo.addressRoad;
           }
         }
-        function kmUnavailable() {
+        function kmUnavailable(gen) {
+          if (gen != null && gen !== kmGen) return;
           roadInfo.kmState = "unavailable";
           refreshHeadline();
           locEls.km.hidden = false;
@@ -3438,37 +3487,41 @@
         function ensureKm() {
           if (!roadInfo.ref || kmStarted) return;
           kmStarted = true;
+          var gen = ++kmGen;
           roadInfo.kmState = "pending";
           locEls.km.hidden = false;
           locEls.kmValue.textContent = "מחשב ק״מ משוער…";
           locEls.kmNote.textContent = "ק״מ משוער — לאמת מול אבן הק״מ / השילוט בשטח";
           refreshHeadline();
           if (!/^[0-9A-Za-z\u05d0-\u05ea][0-9A-Za-z\u05d0-\u05ea \-]*$/.test(roadInfo.ref)) {
-            kmUnavailable();
+            kmUnavailable(gen);
             return;
           }
           var ref = roadInfo.ref, bbox = "(29.3,34.1,33.4,36.0)";
-          var attempts = [
-            /* the route relation that contains the road segment right here */
-            { q: "[out:json][timeout:20];" +
-                 "way(around:300," + lat + "," + lon + ')[\"highway\"][\"ref\"="' + ref + '"]->.w;' +
-                 'relation(bw.w)["route"="road"];out geom;',
-              ms: 20000, parse: kmFromRelations },
-            /* the road's route relation anywhere in Israel */
-            { q: '[out:json][timeout:20];relation["route"="road"]["ref"="' +
+          var relationAttempt =
+            { q: '[out:json][timeout:25];relation["route"="road"]["ref"="' +
                  ref + '"]' + bbox + ";out geom;",
-              ms: 20000, parse: kmFromRelations },
-            /* no usable relation: chain the road's own ways in Israel */
-            { q: '[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|' +
-                 'secondary|tertiary|unclassified|residential)$"]["ref"="' + ref + '"]' +
+              ms: 30000, parse: kmFromRelations };
+          var waysAttempt =
+            { q: '[out:json][timeout:40];way["highway"~"^(motorway|trunk|primary|' +
+                 'secondary)$"]["ref"="' + ref + '"]' + bbox + ";out geom;",
+              ms: 45000, parse: kmFromWays };
+          var waysBroadAttempt =
+            { q: '[out:json][timeout:40];way["highway"]["ref"="' + ref + '"]' +
                  bbox + ";out geom;",
-              ms: 30000, parse: kmFromWays }
-          ];
+              ms: 45000, parse: kmFromWays };
+          /* Major (1-2 digit) roads usually have a route relation and
+             far too many ways to chain; 3+ digit roads often have no
+             relation at all (471 has none), so chain their ways first
+             instead of burning two doomed relation queries. */
+          var attempts = parseInt(ref, 10) < 100
+            ? [relationAttempt, waysAttempt, waysBroadAttempt]
+            : [waysAttempt, relationAttempt, waysBroadAttempt];
           (function runAttempt(n) {
-            if (seq !== locState.seq) return;
-            if (n >= attempts.length) { kmUnavailable(); return; }
+            if (seq !== locState.seq || gen !== kmGen) return;
+            if (n >= attempts.length) { kmUnavailable(gen); return; }
             overpass(attempts[n].q, attempts[n].ms).then(function (data) {
-              if (seq !== locState.seq) return;
+              if (seq !== locState.seq || gen !== kmGen) return;
               var result = null;
               try { result = attempts[n].parse(data); } catch (e) { result = null; }
               if (result) {
@@ -3482,20 +3535,26 @@
                 runAttempt(n + 1);
               }
             }).catch(function () {
-              if (seq !== locState.seq) return;
+              if (seq !== locState.seq || gen !== kmGen) return;
               runAttempt(n + 1);
             });
           })(0);
         }
-        /* If the nearest-road lookup found nothing (or failed) but the
-           address itself names a numbered road ("כביש 4"), still try
-           to compute its km instead of showing the number alone. */
+        /* The address may name the road without its number ("כביש
+           מכבית"): resolve the number from the name at once — headline
+           and km start immediately, without waiting for the
+           nearest-way lookup (which may still correct the number).
+           A name word is never taken as the ref itself. */
         function maybeKmFromAddress() {
-          if (roadInfo.ref || !nearestSettled || !roadInfo.addressRoad) return;
-          var m = /^כביש\s+(\S+)/.exec(roadInfo.addressRoad);
-          if (m) {
-            roadInfo.ref = m[1];
+          if (roadInfo.ref || !roadInfo.addressRoad) return;
+          var ref = roadRefFromName(roadInfo.addressRoad);
+          if (ref) {
+            roadInfo.ref = ref;
+            if (!roadInfo.name) roadInfo.name = roadInfo.addressRoad;
             ensureKm();
+          } else if (nearestSettled && /^כביש\s/.test(roadInfo.addressRoad)) {
+            /* a named highway we cannot number or measure: say so */
+            kmUnavailable();
           }
         }
 
@@ -3521,36 +3580,52 @@
             locEls.address.textContent = "לא ניתן לתרגם לכתובת כרגע (אין רשת?) — הקואורדינטות תקפות";
           });
 
-        /* nearest numbered road, then km estimate along its route */
+        /* Nearest road: every highway way nearby, numbered by its ref
+           tag or, failing that, by a known road name — the address
+           alone ("כביש מכבית") carries no number. Then the km
+           estimate along that road's route. */
         var q = "[out:json][timeout:15];" +
-          "way(around:300," + lat + "," + lon + ')[\"highway\"][\"ref\"];out tags geom;';
-        overpass(q, 15000).then(function (data) {
+          "way(around:300," + lat + "," + lon + ')[\"highway\"];out tags geom;';
+        overpass(q, 20000).then(function (data) {
           if (seq !== locState.seq) return;
           nearestSettled = true;
           var best = null;
           ((data && data.elements) || []).forEach(function (el) {
-            if (!el.geometry || !el.tags || !el.tags.ref) return;
+            if (!el.geometry || !el.tags) return;
+            var ref = el.tags.ref
+              ? String(el.tags.ref).split(";")[0].trim()
+              : roadRefFromName(el.tags.name);
+            if (!ref) return;
             var pts = el.geometry.map(function (g) { return [g.lat, g.lon]; });
             var d = lineDistM(lat, lon, pts);
             if (!best || d < best.dist) {
-              best = { ref: String(el.tags.ref).split(";")[0].trim(),
-                       name: el.tags.name || null, dist: d };
+              best = { ref: ref, name: el.tags.name || null, dist: d };
             }
           });
           if (!best) {
-            if (!roadInfo.addressRoad) locEls.road.textContent = "לא זוהה כביש ממוספר בקרבת מקום";
-            else refreshHeadline();
+            if (roadInfo.ref) refreshHeadline();
+            else if (!roadInfo.addressRoad) {
+              locEls.road.textContent = "לא זוהה כביש ממוספר בקרבת מקום";
+            } else refreshHeadline();
             maybeKmFromAddress();
             return;
           }
+          if (roadInfo.ref && roadInfo.ref !== best.ref) {
+            /* the way underfoot outranks the name-derived number:
+               restart the km estimate for the corrected road */
+            kmStarted = false;
+            roadInfo.km = null;
+          }
           roadInfo.ref = best.ref;
-          roadInfo.name = best.name;
+          if (best.name) roadInfo.name = best.name;
           roadInfo.dist = best.dist;
+          refreshHeadline();
           ensureKm();
         }).catch(function () {
           if (seq !== locState.seq) return;
           nearestSettled = true;
-          if (!roadInfo.addressRoad) {
+          if (roadInfo.ref) refreshHeadline();
+          else if (!roadInfo.addressRoad) {
             locEls.road.textContent = "לא ניתן לבדוק כביש כרגע (אין רשת?)";
           } else refreshHeadline();
           maybeKmFromAddress();
