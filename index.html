@@ -729,6 +729,14 @@
       .chk-kw-chips button[aria-pressed="true"] {
         background: var(--navy); border-color: var(--navy); color: var(--navy-ink);
       }
+      .chk-recent { margin: 10px 0 0; }
+      .chk-recent[hidden] { display: none; }
+      .chk-recent-head {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 12px; margin: 0 2px;
+      }
+      .chk-recent-label { font-size: .98rem; font-weight: 800; color: var(--ink-2); }
+      .chk-recent .recent-chips { margin: 2px 0 0; }
       .chk-search-status { margin: 10px 0 0; font-size: .98rem; font-weight: 700; color: var(--ink-2); }
       .chk-search-status[hidden] { display: none; }
       .chk-no-results {
@@ -1348,8 +1356,10 @@
             ״טלפון״, ״חנייה״ או ״רמזור״), לצורך שיפור הממשק. לא נשלחים
             משפטי חיפוש שלמים, מספרים, שמות או פרטים מזהים. בנוסף, כדי
             לשפר את החיפוש לפי תיאור, נלמדים
-            באופן אנונימי קשרים בין תיאורי עבירה לסעיף שנבחר: נשלח רק
-            גיבוב של מילים בודדות מהתיאור ומספר הסעיף, בלי טקסט חופשי,
+            באופן אנונימי קשרים בין תיאורי עבירה לסעיף שנבחר ובין חיפושי
+            ליקוי בצ׳ק־ליסט 6055 לליקוי שסומן: נשלח רק
+            גיבוב של מילים בודדות מהחיפוש ומספר הסעיף או מזהה הליקוי,
+            בלי טקסט חופשי,
             בלי פרטים מזהים ובלי מיקום. הלימוד נשמר גם במכשיר עצמו.
           </p>
           <p class="disclaimer-copyright">
@@ -3667,6 +3677,279 @@
         "חסרה": ["חסרות", "חסר"]
       };
       var CHK_KEYWORDS = ["צמיג", "בלמים", "פנס", "נזילה", "חגורות", "מראות"];
+
+      /* ---------- 6055 recent defect searches + learning ----------
+         Recent defect searches (typed or spoken) are kept on this
+         device only, newest first, up to 8, like the main search.
+         When a defect search ends with the officer marking a defect,
+         the link between the search words and the marked defect is
+         learned two ways, mirroring the main description search:
+         - locally on this device (localStorage): normalized search
+           words -> defect, weight growing with repeat choices,
+           decaying with a 120-day half-life and capped;
+         - shared anonymously through the same Abacus counters
+           (namespace hana-avishay-7f3k9x): for each significant
+           search word a hit is sent to key learn6055-<hash>, where
+           hash is a stable FNV-1a hash of word|defect-id and the
+           defect-id is itself a hash of the defect wording. No free
+           text, no identifiers and no location ever leave the
+           device — only the hash.
+         Later defect searches add a ranking bonus (local + shared;
+         shared counts are session-cached, fetched for at most
+         8 candidate defects x 4 words, debounced, with a short
+         timeout; failure means local ranking only) so defects
+         chosen for similar searches rise to the top of the results.
+         Identical repeats in a session are learned once, against
+         flooding. */
+      var CHK_RECENT_STORE = "hana:chk-recent-searches:v1";
+      var CHK_RECENT_MAX = 8;
+      var chkRecentSearches = loadList(CHK_RECENT_STORE).slice(0, CHK_RECENT_MAX);
+      var chkRecentTimer = null;
+      function chkRecentHtml() {
+        if (!chkRecentSearches.length) return "";
+        var clock = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+                    'stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/>' +
+                    '<path d="M12 7.5V12l3 2"/></svg>';
+        var html = '<div class="chk-recent-head">' +
+          '<span class="chk-recent-label">חיפושי ליקוי אחרונים</span>' +
+          '<button type="button" class="clear-history" data-chk-clear-recent>ניקוי היסטוריה</button></div>';
+        html += '<div class="recent-chips" role="group" aria-label="חיפושי ליקוי אחרונים">';
+        html += chkRecentSearches.map(function (term) {
+          var pressed = norm(chkState.query) === norm(term) ? "true" : "false";
+          return '<button type="button" class="recent-chip" data-chk-recent="' + esc(term) +
+                 '" aria-pressed="' + pressed + '" aria-label="חיפוש ליקוי חוזר: ' + esc(term) + '">' +
+                 clock + "<span>" + esc(term) + "</span></button>";
+        }).join("");
+        return html + "</div>";
+      }
+      function chkRefreshRecent(section) {
+        if (!section) return;
+        var wrap = section.querySelector("[data-chk-recent-wrap]");
+        if (!wrap) return;
+        wrap.innerHTML = chkRecentHtml();
+        wrap.hidden = !chkRecentSearches.length;
+      }
+      function chkRecordRecent(raw, section) {
+        var term = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim().slice(0, 60);
+        if (term.length < 2 || !norm(term)) return;
+        var n = norm(term);
+        chkRecentSearches = chkRecentSearches.filter(function (t) { return norm(t) !== n; });
+        chkRecentSearches.unshift(term);
+        chkRecentSearches = chkRecentSearches.slice(0, CHK_RECENT_MAX);
+        saveList(CHK_RECENT_STORE, chkRecentSearches);
+        chkRefreshRecent(section || document.querySelector(".chk-section"));
+      }
+      // Typing settles into a recorded search after a pause, as in
+      // the main search; explicit moments (Enter, chip, voice final,
+      // marking a defect) record immediately and cancel the pause.
+      function chkScheduleRecent() {
+        if (chkRecentTimer) clearTimeout(chkRecentTimer);
+        chkRecentTimer = setTimeout(function () {
+          chkRecentTimer = null;
+          chkRecordRecent(chkState.query);
+        }, 1400);
+      }
+      function chkCancelRecent() {
+        if (chkRecentTimer) { clearTimeout(chkRecentTimer); chkRecentTimer = null; }
+      }
+
+      var CHK_LEARN_STORE = "hana:chk-learn:v1";
+      var CHK_LEARN_HIT_BASE =
+        "https://abacus.jasoncameron.dev/hit/hana-avishay-7f3k9x/learn6055-";
+      var CHK_LEARN_GET_BASE =
+        "https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/learn6055-";
+      // Stable defect id: a hash of the normalized defect wording, so
+      // the same defect keeps its learning across list reorderings
+      // (and across vehicle types where the wording is identical).
+      function chkDefectId(item) { return learnHash(norm(item)); }
+      // Significant search words for learning: normalized, deduped,
+      // no numbers (a regulation or plate number teaches nothing).
+      function chkLearnTokens(raw) {
+        var seen = {}, out = [];
+        norm(raw).split(" ").forEach(function (tok) {
+          if (tok.length < 2 || /\d/.test(tok) || seen[tok]) return;
+          seen[tok] = true;
+          out.push(tok);
+        });
+        return out.slice(0, 8);
+      }
+      function loadChkLearned() {
+        try {
+          var v = JSON.parse(localStorage.getItem(CHK_LEARN_STORE) || "[]");
+          if (!Array.isArray(v)) return [];
+          return v.filter(function (e) {
+            return e && typeof e.d === "string" &&
+              Array.isArray(e.w) && e.w.length &&
+              typeof e.n === "number" && typeof e.t === "number";
+          });
+        } catch (e) { return []; }
+      }
+      var chkLearnedEntries = loadChkLearned();
+      var chkSessionLearned = {};
+      function chkSaveLearned(now) {
+        chkLearnedEntries = chkLearnedEntries.filter(function (e) {
+          return learnEffectiveN(e, now) >= 0.2;
+        });
+        if (chkLearnedEntries.length > 400) {
+          chkLearnedEntries.sort(function (a, b) {
+            return learnEffectiveN(b, now) - learnEffectiveN(a, now);
+          });
+          chkLearnedEntries = chkLearnedEntries.slice(0, 400);
+        }
+        try {
+          localStorage.setItem(CHK_LEARN_STORE, JSON.stringify(chkLearnedEntries));
+        } catch (e) { /* storage unavailable: learning stays in memory */ }
+      }
+      function chkHitLearnKey(hash) {
+        var url = CHK_LEARN_HIT_BASE + hash; // hash only — never the typed text
+        try {
+          if (typeof fetch === "function") {
+            fetch(url, {
+              method: "GET", mode: "no-cors", keepalive: true,
+              credentials: "omit", referrerPolicy: "no-referrer",
+              cache: "no-store"
+            }).catch(function () { /* learning must never disturb use */ });
+            return;
+          }
+          throw new Error("no fetch");
+        } catch (e) {
+          try {
+            var img = new Image();
+            img.referrerPolicy = "no-referrer";
+            img.src = url;
+          } catch (e2) { /* ignore */ }
+        }
+      }
+      // The officer searched for a defect and marked this one: learn
+      // search words -> defect locally and in the shared pool. The
+      // current list is not reordered under the officer's finger;
+      // the bonus applies from the next search on.
+      function chkRecordLearning(item) {
+        var tokens = chkLearnTokens(chkState.query);
+        if (!tokens.length || !item) return;
+        var defectId = chkDefectId(item);
+        var words = tokens.slice().sort();
+        var sessionKey = words.join(" ") + "|" + defectId;
+        if (chkSessionLearned[sessionKey]) return;
+        chkSessionLearned[sessionKey] = true;
+        var now = Date.now();
+        var found = null;
+        chkLearnedEntries.forEach(function (e) {
+          if (e.d === defectId && e.w.join(" ") === words.join(" ")) found = e;
+        });
+        if (found) {
+          found.n += 1;
+          found.t = now;
+        } else {
+          chkLearnedEntries.push({ d: defectId, w: words, n: 1, t: now });
+        }
+        chkSaveLearned(now);
+        tokens.slice(0, 5).forEach(function (tok) {
+          chkHitLearnKey(learnHash(tok + "|" + defectId));
+        });
+      }
+      function chkLocalBonus(tokens) {
+        var byDefect = {};
+        if (!chkLearnedEntries.length || !tokens.length) return byDefect;
+        var now = Date.now();
+        var set = {};
+        tokens.forEach(function (t) { set[t] = true; });
+        chkLearnedEntries.forEach(function (entry) {
+          var matched = 0;
+          entry.w.forEach(function (w) { if (set[w]) matched++; });
+          if (!matched) return;
+          var sim = matched / Math.sqrt(entry.w.length * tokens.length);
+          if (sim < 0.34) return;
+          var strength = 1 - Math.exp(-learnEffectiveN(entry, now) / 2.5);
+          byDefect[entry.d] = (byDefect[entry.d] || 0) + 95 * sim * strength;
+        });
+        return byDefect;
+      }
+      var chkSharedLearn = { key: null, byDefect: {} };
+      var chkSharedCache = {}; // hash -> count, for this session
+      var chkSharedFetched = {};
+      var chkSharedTimer = null;
+      function chkSharedKey(vehicleId) {
+        return (vehicleId || chkState.vehicle) + "|" + norm(chkState.query);
+      }
+      function chkFetchLearnCount(hash) {
+        var controller = typeof AbortController === "function"
+          ? new AbortController() : null;
+        var timer = controller
+          ? setTimeout(function () { controller.abort(); }, 1500) : null;
+        return fetch(CHK_LEARN_GET_BASE + hash, {
+          method: "GET", credentials: "omit",
+          referrerPolicy: "no-referrer", cache: "no-store",
+          signal: controller ? controller.signal : undefined
+        }).then(function (r) {
+          return r && r.ok ? r.json() : null;
+        }).then(function (data) {
+          if (timer) clearTimeout(timer);
+          var v = data && typeof data.value === "number" ? data.value : 0;
+          chkSharedCache[hash] = v > 0 ? v : 0;
+        }).catch(function () {
+          if (timer) clearTimeout(timer);
+          chkSharedCache[hash] = 0;
+        });
+      }
+      function chkFetchSharedLearn(key, tokens, candidates) {
+        var stems = tokens.slice(0, 4);
+        var jobs = [];
+        candidates.forEach(function (id) {
+          stems.forEach(function (tok) {
+            var hash = learnHash(tok + "|" + id);
+            if (chkSharedCache[hash] !== undefined) return;
+            chkSharedCache[hash] = 0; // reserve while the request runs
+            jobs.push(chkFetchLearnCount(hash));
+          });
+        });
+        Promise.all(jobs).then(function () {
+          if (chkSharedKey() !== key) return;
+          var byDefect = {}, any = false;
+          candidates.forEach(function (id) {
+            var sum = 0;
+            stems.forEach(function (tok) {
+              var count = chkSharedCache[learnHash(tok + "|" + id)] || 0;
+              if (count > 0) sum += Math.log(1 + count);
+            });
+            var bonus = Math.min(80, 14 * sum);
+            if (bonus > 0) { byDefect[id] = bonus; any = true; }
+          });
+          if (!any) return;
+          chkSharedLearn = { key: key, byDefect: byDefect };
+          var section = document.querySelector(".chk-section");
+          if (section && !chkState.finished) chkApplyFilter(section);
+        }).catch(function () { /* local ranking only */ });
+      }
+      // Called whenever the filtered list is (re)shown for a search;
+      // debounced so typing does not fire requests, once per
+      // distinct vehicle+query, candidates capped as in the main
+      // search (top 8 by local bonus, then shown order).
+      function chkScheduleSharedLearn(filtered) {
+        var tokens = chkLearnTokens(chkState.query);
+        if (!tokens.length || !filtered || !filtered.shown) return;
+        if (typeof fetch !== "function") return;
+        var key = chkSharedKey();
+        if (chkSharedFetched[key]) return;
+        var local = chkLocalBonus(tokens);
+        var ids = [], seen = {};
+        filtered.cats.forEach(function (entry) {
+          entry.items.forEach(function (entryItem) {
+            var id = chkDefectId(entryItem.item);
+            if (!seen[id]) { seen[id] = true; ids.push(id); }
+          });
+        });
+        ids.sort(function (a, b) { return (local[b] || 0) - (local[a] || 0); });
+        ids = ids.slice(0, 8);
+        if (!ids.length) return;
+        if (chkSharedTimer) clearTimeout(chkSharedTimer);
+        chkSharedTimer = setTimeout(function () {
+          chkSharedTimer = null;
+          if (chkSharedKey() !== key) return;
+          chkSharedFetched[key] = true;
+          chkFetchSharedLearn(key, tokens, ids);
+        }, 600);
+      }
       function chkTokens() {
         return norm(chkState.query).split(" ").filter(function (x) { return x !== ""; });
       }
@@ -3719,6 +4002,30 @@
           });
           if (items.length) { cats.push({ cat: cat, ci: ci, items: items, catDone: catDone }); shown += items.length; }
         });
+        if (tokens.length && cats.length) {
+          // Ranking bonus from learning (local + shared pool):
+          // defects chosen for similar searches rise within their
+          // category, and a category holding a learned defect rises
+          // with it. With no learning data the bonus is 0 everywhere
+          // and the original checklist order is kept exactly.
+          var learnTokens = chkLearnTokens(chkState.query);
+          var local = chkLocalBonus(learnTokens);
+          var shared = chkSharedLearn.key === chkSharedKey(vehicle.id)
+            ? chkSharedLearn.byDefect : {};
+          cats.forEach(function (entry) {
+            entry.items.forEach(function (entryItem) {
+              var id = chkDefectId(entryItem.item);
+              entryItem.bonus = (local[id] || 0) + (shared[id] || 0);
+            });
+            entry.items.sort(function (a, b) {
+              return (b.bonus - a.bonus) || (a.ii - b.ii);
+            });
+            entry.bonus = entry.items.length ? entry.items[0].bonus : 0;
+          });
+          cats.sort(function (a, b) {
+            return (b.bonus - a.bonus) || (a.ci - b.ci);
+          });
+        }
         return { tokens: tokens, cats: cats, shown: shown };
       }
       function chkCatCountText(done, total, shown) {
@@ -3932,6 +4239,9 @@
           '" data-chk-clear-search aria-label="ניקוי חיפוש הליקוי">×</button></div>' +
           chkMicBtnHtml("search", "חיפוש קולי של ליקוי") + "</div>";
         html += chkVoiceStatusHtml("search");
+        html += '<div class="chk-recent" data-chk-recent-wrap' +
+                (chkRecentSearches.length ? "" : " hidden") + ">" +
+                chkRecentHtml() + "</div>";
         html += '<div class="chk-kw-chips" role="group" aria-label="מילות מפתח נפוצות">';
         CHK_KEYWORDS.forEach(function (kw) {
           html += '<button type="button" data-chk-kw="' + esc(kw) + '" aria-pressed="' +
@@ -3957,6 +4267,11 @@
           chip.setAttribute("aria-pressed",
             String(chkState.query.trim() === chip.getAttribute("data-chk-kw")));
         });
+        Array.prototype.forEach.call(section.querySelectorAll("[data-chk-recent]"), function (chip) {
+          chip.setAttribute("aria-pressed",
+            String(norm(chkState.query) === norm(chip.getAttribute("data-chk-recent"))));
+        });
+        chkScheduleSharedLearn(filtered);
       }
       function chkSummaryHtml(vehicle, counts) {
         var immCount = 0, h48Count = 0;
@@ -4058,6 +4373,7 @@
         html += '<p class="chk-hint">סמנו כל ליקוי שנמצא בבדיקה. ברכיב שיש ממנו כמה, בחרו איזה מהם אינו תקין. ליקוי שאינו ברשימה הוסיפו במלל חופשי למטה — בהקלדה או בקול. הסימונים אינם נשמרים.</p>';
         html += chkSearchHtml();
         var filtered = chkFiltered(vehicle);
+        chkScheduleSharedLearn(filtered);
         html += '<p class="chk-search-status" data-chk-status role="status"' +
                 (filtered.tokens.length ? "" : " hidden") + ">" +
                 esc(chkStatusText(vehicle, filtered)) + "</p>";
@@ -4593,6 +4909,8 @@
               chkState.query = chkVoiceQuery(best);
               if (elsNow.field) elsNow.field.value = chkState.query;
               if (elsNow.section) chkApplyFilter(elsNow.section);
+              chkCancelRecent();
+              chkRecordRecent(chkState.query, elsNow.section);
             } else {
               chkState.freeDraft = (baseDraft ? baseDraft + " " : "") +
                 alternatives[0];
@@ -4713,6 +5031,7 @@
           chkState.freeEditId = null;
           chkState.finished = false;
           chkState.query = "";
+          chkCancelRecent();
           var newSection = newBtn.closest(".chk-section");
           if (newSection) {
             newSection.innerHTML = chkInnerHtml();
@@ -4764,6 +5083,7 @@
         }
         var clearKwBtn = ev.target.closest("[data-chk-clear-search]");
         if (clearKwBtn) {
+          chkCancelRecent();
           chkState.query = "";
           var clearSection = clearKwBtn.closest(".chk-section");
           if (clearSection) {
@@ -4772,6 +5092,30 @@
             chkApplyFilter(clearSection);
             if (clearInput) clearInput.focus();
           }
+          return;
+        }
+        var chkRecentBtn = ev.target.closest("[data-chk-recent]");
+        if (chkRecentBtn) {
+          chkCancelRecent();
+          chkState.query = chkRecentBtn.getAttribute("data-chk-recent");
+          var recentSection = chkRecentBtn.closest(".chk-section");
+          if (recentSection) {
+            var recentInput = recentSection.querySelector("[data-chk-search]");
+            if (recentInput) recentInput.value = chkState.query;
+            chkApplyFilter(recentSection);
+          }
+          chkRecordRecent(chkState.query, recentSection);
+          return;
+        }
+        var chkClearRecentBtn = ev.target.closest("[data-chk-clear-recent]");
+        if (chkClearRecentBtn) {
+          chkRecentSearches = [];
+          saveList(CHK_RECENT_STORE, chkRecentSearches);
+          var clearRecentSection = chkClearRecentBtn.closest(".chk-section");
+          chkRefreshRecent(clearRecentSection);
+          var clearRecentInput = clearRecentSection
+            ? clearRecentSection.querySelector("[data-chk-search]") : null;
+          if (clearRecentInput) clearRecentInput.focus();
           return;
         }
         var kwBtn = ev.target.closest("[data-chk-kw]");
@@ -4784,11 +5128,15 @@
             if (kwInput) kwInput.value = chkState.query;
             chkApplyFilter(kwSection);
           }
+          chkCancelRecent();
+          if (chkState.query) chkRecordRecent(kw, kwSection);
           return;
         }
         var freeFromSearchBtn = ev.target.closest("[data-chk-free-from-search]");
         if (freeFromSearchBtn) {
           if (!chkState.freeDraft.trim()) chkState.freeDraft = chkState.query.trim();
+          chkCancelRecent();
+          chkRecordRecent(chkState.query, freeFromSearchBtn.closest(".chk-section"));
           chkState.query = "";
           var ffsSection = freeFromSearchBtn.closest(".chk-section");
           if (ffsSection) {
@@ -4920,14 +5268,19 @@
         chkState.query = input.value;
         var section = input.closest(".chk-section");
         if (section) chkApplyFilter(section);
+        if (chkState.query.trim().length >= 2) chkScheduleRecent();
+        else chkCancelRecent();
       });
       els.results.addEventListener("keydown", function (ev) {
         var input = ev.target.closest ? ev.target.closest("[data-chk-search]") : null;
         if (!input) return;
         if (ev.key === "Enter") {
           ev.preventDefault();
+          chkCancelRecent();
+          chkRecordRecent(input.value, input.closest(".chk-section"));
           input.blur(); // close the mobile keyboard once the defect is found
         } else if (ev.key === "Escape" && input.value) {
+          chkCancelRecent();
           chkState.query = "";
           input.value = "";
           var section = input.closest(".chk-section");
@@ -4945,6 +5298,23 @@
         var panel = li ? li.querySelector("[data-chk-poswrap]") : null;
         if (panel) panel.hidden = !box.checked;
         var section = box.closest(".chk-section");
+        if (box.checked && chkState.query.trim()) {
+          // A search-led choice: learn search words -> this defect
+          // (locally + shared anonymous pool), and settle the search
+          // into the recent list.
+          var parts = key.split("|");
+          var veh = null;
+          CHECKLIST_6055.vehicle_types.forEach(function (v) {
+            if (v.id === parts[0]) veh = v;
+          });
+          var cat = veh ? veh.categories[Number(parts[1])] : null;
+          var item = cat ? cat.items[Number(parts[2])] : null;
+          if (item) {
+            chkRecordLearning(item);
+            chkCancelRecent();
+            chkRecordRecent(chkState.query, section);
+          }
+        }
         if (section) chkUpdateProgress(section);
       });
 
