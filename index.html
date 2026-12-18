@@ -1335,7 +1335,10 @@
           </p>
           <p>
             מתבצעת ספירה אנונימית של מונחי חיפוש נפוצים לצורך שיפור הממשק,
-            בלי פרטים מזהים.
+            בלי פרטים מזהים. בנוסף, כדי לשפר את החיפוש לפי תיאור, נלמדים
+            באופן אנונימי קשרים בין תיאורי עבירה לסעיף שנבחר: נשלח רק
+            גיבוב של מילים בודדות מהתיאור ומספר הסעיף, בלי טקסט חופשי,
+            בלי פרטים מזהים ובלי מיקום. הלימוד נשמר גם במכשיר עצמו.
           </p>
           <p class="disclaimer-copyright">
             © 2026 אבישי רוטמן · הממשק נבנה על ידי אבישי רוטמן. כל הזכויות שמורות —
@@ -1989,172 +1992,1093 @@
 
       /* ---------- search by description (spoken or typed) ----------
          An officer describes what was seen — "ראיתי נהג אוחז בטלפון
-         בנהיגה" — and the matching sections are ranked best-first.
-         Filler words (ראיתי, נהג, רכב, בנהיגה…) are dropped, everyday
-         wording is mapped to booklet wording through DESC_CONCEPTS
-         (אוחז/מחזיק/מדבר בטלפון → טלפון/דיבורית, שיכור → שיכרות,
-         קורקינט → גלגינוע…), and each record is scored by where the
-         concept terms and the remaining content words land: title
-         first, then section, indictment wording and notes. Camera-
-         chapter duplicates rank below the live-enforcement section,
-         and a driving-instructor section ranks below the regular one
-         unless the description mentions a מורה.
-         Short keyword searches (chips, codes, sign numbers) keep the
-         exact AND search above; description ranking takes over only
-         for a longer phrase, a phrase with description filler, or
-         when the exact search finds nothing. */
+         בנהיגה", "חתך אותי בלי לאותת", "ילד בלי כיסא בטיחות" — and
+         the matching sections are ranked best-first by content, not by
+         exact keywords:
+         - filler words (ראיתי, נהג, רכב, בנהיגה…) are dropped;
+         - everyday / field wording is mapped to booklet wording through
+           DESC_CONCEPTS (דיבר בנייד → טלפון, חתך → קיפוח זכות, נסע
+           כמו מטורף → קלות ראש, אדום לבן → תמרור 818, חלונות
+           מושחרים → ציפוי שמשה…), including verb forms and slang;
+         - Hebrew morphology: prefixes (בטלפון, להולך), suffixes
+           (חגורות→חגור, צמיגים→צמיג) and spelling variants
+           (רישיון/רשיון) are folded, and matching is word-boundary
+           aware so מקדימה does not match זכות קדימה;
+         - negation context: בלי קסדה / אין אורות / בלי תג boosts
+           titles phrased ללא/אי/אינו + the noun and demotes titles
+           that mention the noun without negation;
+         - vehicle / subject / place context: a mentioned vehicle
+           (קורקינט, אופנוע, משאית…) boosts its sections and demotes
+           other vehicles' sections; parking verbs boost the parking
+           chapter; בעיר / כביש מהיר steer the speed sections;
+         - specificity penalty: sections tied to a context the
+           description never mentions (מונית, מסחרי, נוסע, ילד, הורה,
+           מחמירות, אזור קנס מוגדל, מצלמה…) rank below the general
+           section, and rare content words weigh more than common ones.
+         Title matches weigh most, then section, indictment wording,
+         and notes least. Short keyword searches (chips, codes, sign
+         numbers) keep the exact AND search in compute(); description
+         ranking takes over for a phrase, a phrase with description
+         filler, a two-word phrase naming a known concept, or when
+         the exact search finds nothing. */
       var DESC_FILLER = {};
-      ("ראיתי ראה ראינו הבחנתי תפסתי עצרתי שוטר מתנדב נהג נהגת רכב בנהיגה " +
-       "נהיגה נסע נוסע נוסעת עבר עברה היה היתה היא הוא אני את של על עם " +
-       "כדי בעת בזמן תוך היום עכשיו כרגע ממש מאוד גם או כי זה זאת אחד " +
-       "אחת איזה משהו שלו שלה שלהם ידי יד ביד ליד לידו מול בין אחרי " +
-       "בדרך בכביש כביש רחוב מקום שם פה כאן כך ככה אז אם כן רק עוד כבר " +
-       "בבוקר בערב בלילה לא בלי ללא").split(" ").forEach(function (w) {
+      ("ראיתי ראה ראינו הבחנתי תפסתי עצרתי שוטר מתנדב נהג נהגת נהגה נהגו " +
+       "רכב מכונית מכוניות אוטו רכבים הרכבים נהגים הנהגים בנהיגה נהיגה " +
+       "נסע נסעה נסעו נוסע נוסעת עבר עברה עברו היה היתה היא הוא אני אתה " +
+       "אנחנו הם הן את של על עם כדי בעת בזמן זמן תוך היום עכשיו כרגע ממש " +
+       "מאוד גם או כי זה זאת הזה הזאת אלה אלו אחד אחת איזה משהו מישהו " +
+       "מישהי שלו שלה שלהם שלי ידי יד ביד ליד לידו בין אחרי בדרך בכביש " +
+       "כביש רחוב דרך מקום שם פה כאן כך ככה אז אם כן רק עוד כבר בבוקר " +
+       "בערב בלילה בצהריים לא בלי ללא כמו כמעט אותי אותו אותה אותם אותן " +
+       "לי לו לה לנו להם בי בו בה בנו בהם ממני ממנו אלי אליו אליה עלי " +
+       "עליו עליה איתי איתו איתה אבל אך בגלל לכן אולי כנראה בעצם בקיצור " +
+       "פשוט כזה כזאת מה למה איך מתי איפה לאן הנה תראה שמע עדיין שוב " +
+       "תמיד לפעמים כלל רוכב רוכבת נוהג נוהגת ישב יושב יושבת הגיע " +
+       "מקדימה פעם הפעם בערך בדיוק דווקא אפילו בכלל בטח כמובן צריך " +
+       "הנהג הנהגת הרכב הרוכב הרוכבת הכביש הדרך במקום " +
+       "אפשר חייב הכי לגמרי").split(" ").forEach(function (w) {
         DESC_FILLER[norm(w)] = true;
       });
-      // [trigger words/phrases in the description, [[booklet term, weight], …]]
+
+      /* Hebrew morphology helpers. Suffixes are written after norm()
+         (final letters folded: ם→מ, ן→נ, ך→כ), so יים is יימ etc. */
+      var DESC_SUFFIXES = ["יות", "יימ", "ות", "ית", "ימ", "נו", "תי", "תמ",
+                           "המ", "כמ", "ה", "ת", "י", "ו", "כ"];
+      function descStripSuffix(w) {
+        for (var i = 0; i < DESC_SUFFIXES.length; i++) {
+          var suf = DESC_SUFFIXES[i];
+          if (w.length - suf.length >= 3 &&
+              w.slice(w.length - suf.length) === suf) {
+            return w.slice(0, w.length - suf.length);
+          }
+        }
+        return w;
+      }
+      function descStem(w) { return descStripSuffix(w); }
+      // בחנייה / הרמזור / והקסדה / בטלפון → also try without prefixes;
+      // חגורות → חגור; רישיון → רשיון (dropped י spelling variant).
+      // Root aliases for content matching only (גרר→גרירת, חנה→חנייה,
+      // עצר→עצירה, נכים→נכה); trigger matching stays exact so that
+      // הרכבים does not fire the רכבת concept through the stem רכב.
+      var DESC_ALIASES = {
+        "גרר": ["גריר"], "חנה": ["חני"], "עצר": ["עציר", "עצור"],
+        "חגר": ["חגור"], "סטה": ["סטי"], "פנה": ["פני"], "עקף": ["עקיפ"],
+        "בלמ": ["בלימ"], "חסמ": ["חסימ"], "נכימ": ["נכה", "נכי"],
+        "נכה": ["נכימ"]
+      };
+      function descVariants(tok, forContent) {
+        var seen = {}, out = [];
+        function add(v) {
+          if (v && v.length >= 2 && !seen[v]) { seen[v] = true; out.push(v); }
+        }
+        var bases = [tok], rest = tok;
+        for (var i = 0; i < 2 && rest.length > 3; i++) {
+          if ("והבלמשכ".indexOf(rest.charAt(0)) === -1) break;
+          rest = rest.slice(1);
+          bases.push(rest);
+        }
+        bases.forEach(function (b) {
+          add(b);
+          add(descStripSuffix(b));
+          if (forContent && DESC_ALIASES[b]) {
+            DESC_ALIASES[b].forEach(add);
+          }
+          if (b.length >= 5) {
+            for (var j = 0; j < b.length; j++) {
+              if (b.charAt(j) === "י") add(b.slice(0, j) + b.slice(j + 1));
+            }
+          }
+        });
+        return out;
+      }
+      /* Word-boundary aware match: term must start at a word start
+         (allowing one prefix letter: בשיכרות, להולך) and end at a
+         word end or before an inflection suffix (קסד→קסדת,
+         חגור→חגורת). Short terms (≤4) act as stems (חני→חניית). */
+      var DESC_INFLECT = { "": 1, "ה": 1, "ת": 1, "י": 1, "ית": 1, "ימ": 1,
+                           "ות": 1, "יות": 1, "ו": 1, "כ": 1, "נו": 1,
+                           "המ": 1, "נ": 1, "תי": 1, "תמ": 1, "כמ": 1,
+                           "יימ": 1 };
+      function descWordMatch(field, term) {
+        if (!field || !term) return false;
+        var from = 0;
+        while (true) {
+          var i = field.indexOf(term, from);
+          if (i === -1) return false;
+          var startOk = i === 0 || field.charAt(i - 1) === " " ||
+            ("והבלמשכ".indexOf(field.charAt(i - 1)) !== -1 &&
+             (i - 1 === 0 || field.charAt(i - 2) === " "));
+          if (startOk) {
+            var j = i + term.length;
+            if (j >= field.length || field.charAt(j) === " ") return true;
+            var end = field.indexOf(" ", j);
+            if (end === -1) end = field.length;
+            if (DESC_INFLECT[field.slice(j, end)]) return true;
+            // Short stem terms (חני, קסד, שול) may take any suffix at
+            // a true word start, but not after a prefix letter —
+            // otherwise שול would match inside משולש.
+            if (term.indexOf(" ") === -1 && term.length <= 4 &&
+                (i === 0 || field.charAt(i - 1) === " ")) return true;
+          }
+          from = i + 1;
+        }
+      }
+      function descWordMatchesWord(word, variants) {
+        return variants.some(function (v) {
+          var forms = [word];
+          if (word.length > v.length &&
+              "והבלמשכ".indexOf(word.charAt(0)) !== -1) {
+            forms.push(word.slice(1));
+          }
+          return forms.some(function (form, fi) {
+            if (form === v) return true;
+            if (form.indexOf(v) === 0) {
+              return !!DESC_INFLECT[form.slice(v.length)] ||
+                (fi === 0 && v.length <= 4);
+            }
+            return false;
+          });
+        });
+      }
+
+      // [trigger words/phrases in the description,
+      //  [[booklet term, weight], …], negative phrases?, id?]
       var DESC_CONCEPTS = [
-        [["טלפון", "סלולרי", "סלולארי", "פלאפון", "דיבורית", "אוחז", "אחז",
-          "מחזיק", "מדבר בטלפון", "וואטסאפ", "הודעה", "מסך"],
-         [["טלפון", 1], ["דיבורית", .7]]],
-        [["מסרון", "הודעת טקסט", "סמס"], [["מסרון", 1]]],
-        [["חגורה", "חגור", "חגורת", "חגורות"], [["חגור", 1], ["חגורת", .9]]],
-        [["רמזור", "אור אדום", "באדום", "אדום"],
-         [["אור אדום", 1], ["רמזור", .9]]],
-        [["מהירות", "מהר", "טס", "קמ\"ש", "מופרזת"], [["מהירות", 1]]],
-        [["עקיפה", "עקף", "עוקף", "עקיפות"], [["עקיפ", 1]]],
-        [["חנייה", "חניה", "חנה", "חונה", "החנה", "חניות"],
-         [["חני", .9], ["החני", .9], ["עצירת רכב", .5]]],
-        [["נכה", "נכים"],
-         [["במקום המיועד לנכה", 2.2], ["מיועד לנכה", 1.15],
-          ["נכה", 1], ["נכים", .9]]],
-        [["קסדה", "קסדת", "קסדות"], [["קסד", 1]]],
-        [["מדרכה", "מדרכות"], [["מדרכ", 1]]],
-        [["מעבר חציה", "מעבר חצייה", "חציה", "חצייה", "הולך רגל",
-          "הולכי רגל", "הולכת רגל"],
-         [["מעבר חציה", 1], ["הולך", .7], ["הולכי", .7]]],
-        [["שכרות", "שיכור", "שיכרות", "שיכורה", "אלכוהול", "ינשוף", "שתה"],
-         [["שיכרות", 1.15], ["ינשוף", .8], ["אלכוהול", .3], ["נשיפה", .6]]],
-        [["סמים", "מסומם", "מסוממת"], [["סמים", 1]]],
-        [["סירב", "סירוב", "מסרב", "מסרבת"], [["סירוב", 1]]],
-        [["צמיג", "צמיגים", "פנצ'ר"], [["צמיג", 1], ["תקינות", .45]]],
-        [["פנס", "פנסים", "אור שרוף", "אורות", "תאורה"],
-         [["פנס", 1], ["אורות", .6]]],
-        [["ליקוי", "ליקויים", "תקינות", "לא תקין", "בלמים", "מגבים",
-          "מראה", "צופר", "רעש"],
-         [["ליקוי", .9], ["אינו תקין", .9], ["תקינות", .7]]],
-        [["משקל", "מטען", "עומס", "העמיס", "חריגת משקל", "עמוס"],
-         [["משקל", .9], ["מטען", .9]]],
-        [["אופניים חשמליים", "אופניים חשמליות", "גלגינוע", "קורקינט"],
-         [["אופניים חשמליים", 1], ["גלגינוע", .95]]],
-        [["אופניים"], [["אופניים", .8]]],
-        [["זכות קדימה", "זכות הקדימה", "לא נתן זכות", "חתך"],
-         [["זכות קדימה", 1]]],
-        [["עצור", "לא עצר", "תמרור עצור"], [["עצור", 1], ["עצירה", .6]]],
-        [["קו הפרדה", "קו לבן", "רצוף", "חצה קו"],
-         [["קו הפרדה רצוף", 1], ["קו הפרדה", .8]]],
-        [["רישיון", "רשיון", "רישיונות"], [["רשיון", 1]]],
-        [["ביטוח"], [["ביטוח", 1]]],
-        [["לוחית", "לוחיות", "מספר רישוי"], [["לוחית", 1]]],
-        [["איתות", "אותת", "לאותת", "וינקר", "מאותת"], [["אות", .8]]],
-        [["סטה", "סטייה", "סטיה", "נתיב"],
-         [["סטייה", .9], ["סטיה", .9], ["נתיב", .6]]],
-        [["ילד", "ילדים", "ילדה", "תינוק", "פעוט", "כיסא בטיחות",
-          "מושב בטיחות"],
-         [["הסעת ילד", 1], ["ילד", .9]]],
-        [["אופנוע", "אופנועים"], [["אופנוע", .9]]],
-        [["משאית", "משאיות", "רכב כבד"], [["משאית", .8], ["מסחרי", .5]]],
-        [["אוטובוס"], [["אוטובוס", .9]]],
-        [["מונית"], [["מונית", .9]]],
-        [["שוליים", "שול הדרך", "בשול"], [["שול", .8]]],
-        [["צומת"], [["צומת", .7]]],
-        [["פנייה", "פנה", "פניה", "פרסה"], [["פנייה", .8], ["פניה", .8]]],
-        [["תמרור"], [["תמרור", .7]]],
-        [["חסם", "חסימה", "חוסם"], [["חסימ", .8], ["חוסם", .8]]],
-        [["גרור", "גרירה", "נגרר", "גרר"], [["גרור", .8], ["גריר", .8]]],
-        [["טכוגרף", "שעות נהיגה"], [["טכוגרף", .9]]],
-        [["נהג חדש", "נהגת חדשה"], [["נהג חדש", 1]]],
+        [["טלפון", "נייד", "סלולרי", "סלולארי", "פלאפון", "דיבורית",
+          "שיחק בטלפון", "שיחקה בטלפון", "שיחק בנייד", "משחק בטלפון",
+          "התעסק בטלפון", "גלש בטלפון", "הסתכל בטלפון", "דיבר בטלפון",
+          "דיברה בטלפון", "דיבר בנייד", "דיברה בנייד", "מדבר בטלפון",
+          "מדברת בטלפון", "מדבר בנייד", "אוחז בטלפון", "מחזיק טלפון",
+          "מחזיק בנייד", "שיחה בטלפון"],
+         [["טלפון", 1.05], ["דיבורית", .7]], ["מכונה ניידת"]],
+        [["מסרון", "סמס", "וואטסאפ", "הודעה", "הודעות", "הודעת טקסט",
+          "שלח הודעה", "קרא הודעה"],
+         [["מסרון", 1.15], ["טלפון", .75]]],
+        [["מסך", "צפה", "צפתה", "סרטון", "וידאו", "טלוויזיה"],
+         [["תצוגה", 1], ["טלפון", .8]]],
+        [["אוזניות", "אוזניה"], [["אוזניות", 1.1]]],
+        [["חגורה", "חגורות", "חגורת", "חגר", "חגור", "חגורה מאחור"],
+         [["חגור", 1], ["חגורת", .95], ["ללא חגורת", .9]]],
+        [["ילד", "ילדים", "ילדה", "תינוק", "פעוט", "כיסא", "כיסא בטיחות",
+          "מושב בטיחות", "בוסטר", "סלקל"],
+         [["הסעת ילד", 1.2], ["ילד", .9]]],
+        [["רמזור", "אור אדום", "באדום", "אדום", "עבר באדום"],
+         [["אור אדום", 1.15], ["רמזור", .95]],
+         ["אדום לבן", "אדום צהוב"]],
+        [["מהירות", "מהר", "טס", "דוהר", "מופרזת", "קמש", "שמונים",
+          "תשעים", "מאה", "מאה ועשרים", "קילומטר לשעה"],
+         [["מהירות", 1], ["קמש", .55]], null, "speed"],
+        [["מטורף", "פרוע", "פרועה", "מסוכנת", "מסוכן", "קלות ראש",
+          "חוסר זהירות", "זיגזג", "השתולל", "משוגע", "בטירוף",
+          "נהיגה פרועה", "כמו מטורף"],
+         [["קלות ראש", 1.05], ["חוסר זהירות", 1], ["חוסר שליטה", .8]]],
+        [["חתך", "חתכה", "חותך", "נדחף", "נכנס לפני", "עבר לפני",
+          "חתך אותי"],
+         [["קיפוח זכות", 1.2], ["קיפוח", 1], ["סטיה", .75],
+          ["זכות קדימה", .65]]],
+        [["זכות קדימה", "לא נתן זכות", "קיפח", "לא נתן לעבור",
+          "לא נתן להולך"],
+         [["זכות קדימה", 1.1], ["קיפוח", .8]]],
+        [["עקיפה", "עקף", "עקפה", "עוקף", "עקיפות", "לעקוף", "נעקף"],
+         [["עקיפ", 1], ["עקיפה", .95]]],
+        [["עקף מימין", "עקיפה מימין", "עוקף מימין"],
+         [["עקיפה מימין", 1.3]]],
+        [["אסור לעקוף", "איסור עקיפה"],
+         [["תמרור 420", 1.2], ["תמרור 422", 1]]],
+        [["קו הפרדה", "קו לבן", "פס לבן", "חצה קו", "עבר קו", "רצוף"],
+         [["קו הפרדה רצוף", 1.1], ["קו הפרדה", .9]]],
+        [["חנייה", "חניה", "חנה", "חנתה", "חנו", "חונה", "החנה", "חניות",
+          "חניית", "להחנות"],
+         [["חני", .9], ["החני", .9], ["עצירת רכב", .75], ["עצירה", .6]]],
+        [["אדום לבן"], [["אדום לבן", 1.35], ["אבני שפה", .85]]],
+        [["אדום צהוב"], [["אדום צהוב", 1.35], ["אבני שפה", .85]]],
+        [["כחול לבן", "בלי לשלם", "לא שילם", "תשלום חנייה"],
+         [["אוסר חנייה", 1], ["חנייה", .85]]],
+        [["נכה", "נכים", "חניית נכים", "תג נכה", "מקום נכה"],
+         [["במקום המיועד לנכה", 1.4], ["מיועד לנכה", 1.1], ["נכה", .9]]],
+        [["חסם רכב", "חסימת רכב", "חסם אותי בחנייה", "חנה כפולה",
+          "חנייה כפולה"],
+         [["חסימת רכב", 1.25], ["חוסמת", .9], ["לצד רכב אחר", .8]]],
+        [["מדרכה", "מדרכות"], [["מדרכ", 1.1], ["על המדרכה", 1.1]]],
+        [["אופנוע על המדרכה", "רכב על המדרכה", "נסע על המדרכה",
+          "נהג על המדרכה", "עלה על המדרכה"],
+         [["המיועד לרכב אחר", 1.2], ["נהיגה על מדרכה", 1.6],
+          ["שלא בכביש", 1.1]],
+         ["קורקינט", "גלגינוע", "אופניים"]],
+        [["מעבר חציה", "מעבר חצייה", "חציה", "חצייה"],
+         [["מעבר חציה", 1.05], ["הולכ", .55]]],
+        [["הולך רגל", "הולכי רגל", "הולכת רגל"],
+         [["הולך רגל", 1.05], ["הולכי רגל", .9], ["מעבר חציה", .55]]],
+        [["חצה את הכביש", "חציית כביש", "חצה באמצע", "הולך רגל חצה",
+          "הולכת רגל חצתה", "חצה באדום", "חצתה באדום", "חצה שלא במעבר",
+          "חצה בלי מעבר"],
+         [["חציית כביש שלא במעבר חציה", 1.25], ["חציית כביש", 1.15],
+          ["חציית", .85]]],
+        [["קסדה", "קסדות", "קסדת"],
+         [["קסד", 1], ["ללא קסד", .9], ["קסדת מגן", .9]]],
+        [["שכרות", "שיכור", "שיכרות", "שיכורה", "אלכוהול", "ריח אלכוהול",
+          "שתה", "שתתה", "שותה", "שתוי", "בירה", "וודקה", "ערק"],
+         [["שיכרות", 1.2], ["אויר נשוף", .8], ["אלכוהול", .4]]],
+        [["ינשוף", "נשיפה", "בדיקת נשיפה"],
+         [["ינשוף", 1.05], ["נשיפה", .9], ["שיכרות", .5]]],
+        [["סמים", "מסומם", "מסוממת", "גראס", "חשיש", "קנאביס"],
+         [["סמים", 1]]],
+        [["סירב", "סירוב", "מסרב", "מסרבת", "סירבה"], [["סירוב", 1.05]]],
+        [["צמיג", "צמיגים", "פנצר"], [["צמיג", .95], ["תקינות", .5]]],
+        [["שחוק", "שחוקים", "בלוי", "בלויים", "לא תקין", "ליקוי",
+          "ליקויים", "תקינות", "בלמים", "מגבים", "מראה שבורה", "הגה"],
+         [["לא תקין", 1.05], ["אינו תקין", .95], ["ליקוי", .9],
+          ["תקינות", .75]]],
+        [["פנס", "פנסים", "שרוף", "לא עובד", "לא דולק", "כבוי",
+          "אין אורות", "בלי אורות", "אורות", "תאורה"],
+         [["אינו מאיר", 1.15], ["ללא אורות", 1], ["מערכת האורות", .85],
+          ["פנס", .8]]],
+        [["קדמי", "קדמית"], [["חזית", 1.05], ["קדמית", .9]]],
+        [["אחורי", "אחורית"], [["אחורי", .75], ["אחורית", .7]]],
+        [["מסנוור", "סנוור", "אור גבוה", "אורות גבוהים"],
+         [["עמעום אור גבוה", 1.15], ["אור גבוה", 1]]],
+        [["ערפל"], [["פנסי ערפל", 1.15], ["ערפל", .9]]],
+        [["ברקס", "אור בלימה", "פנס בלימה"],
+         [["פנס הבלימה", 1.15], ["בלימה", .8]]],
+        [["לוחית", "לוחיות", "מספר רישוי", "לוחית רישוי"],
+         [["לוחית", 1], ["לוחיות", .9]]],
+        [["מלוכלכת", "מלוכלך", "מוסתרת", "מוסתר", "מטושטשת", "לא קריאה",
+          "מכוסה", "טשטוש", "לא רואים את המספר"],
+         [["טשטוש", 1.05], ["אינה נקיה", 1], ["אינה תקינה", .95],
+          ["הוסתרה", .95], ["מסתיר", .8]]],
+        [["רישיון", "רשיון", "רישיונות", "רשיונות"], [["רשיון", 1]]],
+        [["בלי רישיון", "אין רישיון", "ללא רישיון", "בלי רשיון",
+          "אין רשיון"],
+         [["ללא רשיון נהיגה", 1.3], ["ללא רשיון", 1.1]]],
+        [["רישיון רכב", "רישיון הרכב", "רשיון רכב", "טסט"],
+         [["רשיון הרכב", 1.2], ["רשיון רכב", 1.1]]],
+        [["פג תוקף", "פקע", "תוקף", "פגה"],
+         [["פקע", 1.1], ["תוקף", .85]]],
+        [["פסילה", "פסול", "שלילה", "שללו", "בזמן פסילה"],
+         [["פסילה", 1.3], ["בזמן פסילה", 1.2]]],
+        [["ביטוח"], [["ללא ביטוח", 1.1], ["ביטוח", 1]]],
+        [["נהג חדש", "נהגת חדשה", "מלווה", "תוית"],
+         [["נהג חדש", 1.1], ["ללא מלווה", 1], ["מלווה", .8]]],
+        [["אותת", "לאותת", "מאותת", "וינקר", "איתות", "לא סימן",
+          "בלי וינקר"],
+         [["ללא מתן אות", 1.1], ["מתן אות", .95], ["אות", .55]]],
+        [["סטה", "סטתה", "סטייה", "סטיה", "סוטה", "לסטות", "עבר נתיב",
+          "זיגזג"],
+         [["סטייה מנתיב", 1.15], ["סטיה", .95]]],
+        [["פנה", "פנתה", "פנייה", "פניה", "פונה", "לפנות"],
+         [["פנייה", .75], ["פנית", .7]]],
+        [["פרסה", "פניית פרסה", "עשה פרסה"],
+         [["פניית פרסה", 1.2], ["פרסה", 1.05]]],
+        [["אסור לפנות ימינה"], [["תמרור 428", 1.2]]],
+        [["אסור לפנות שמאלה"], [["תמרור 429", 1.2]]],
+        [["עצור", "תמרור עצור", "לא עצר", "עבר בעצור", "גלש בעצור"],
+         [["עצור", 1.1], ["מתן זכות קדימה", .55]]],
+        [["אין כניסה", "כניסה אסורה", "נכנס באין כניסה"],
+         [["תמרור 402", 1.2], ["תמרור 401", 1]]],
+        [["נגד הכיוון", "נגד התנועה", "בכיוון ההפוך", "נסע הפוך",
+          "חד סטרי הפוך"],
+         [["בכיוון ההפוך", 1.2], ["בניגוד לכיוון", 1.1],
+          ["שלא בכיוון החץ", .85], ["חד סיטרי", .7]]],
+        [["אחורנית", "נסע אחורה", "נסיעה אחורה", "נסע לאחור", "רברס",
+          "רוורס"],
+         [["נסיעה אחורנית", 1.2], ["אחורנית", 1]]],
+        [["בלם", "בפתאומיות", "בלימת פתע", "בלם פתאום", "עצר בפתאומיות"],
+         [["בלימת פתע", 1.25], ["בלימת", 1]]],
+        [["לאט", "איטי", "מעכב", "עיכוב", "זוחל", "נתיב שמאלי",
+          "בנתיב השמאלי", "לא שמר ימין"],
+         [["הפרעה לתנועה", 1.05], ["עיכוב תנועה", 1], ["שלא בימין", .75]]],
+        [["חסם", "חוסם", "חסימה", "חסום"],
+         [["חסימ", .85], ["חוסם", .85], ["הפרעה לתנועה", .6]]],
+        [["אין אפשרות להמשיך", "כשאין אפשרות", "אין לאן להמשיך",
+          "חסם את הצומת", "נכנס לצומת וחסם"],
+         [["אין אפשרות להמשיך", 1.2], ["כניסה לצומת", 1]]],
+        [["צומת"], [["צומת", .65]]],
+        [["שוליים", "שול הדרך", "נסע בשוליים", "בשוליים",
+          "על השוליים", "נסיעה בשול", "עקף בשוליים"],
+         [["שלא בכביש", 1.25], ["שול", .9]],
+         ["קורקינט", "גלגינוע", "אופניים"]],
+        [["שני רוכבים", "הרכיב", "הרכבה", "שני אנשים על",
+          "נוסע על קורקינט", "הרכבת נוסע"],
+         [["הרכבת", 1.1], ["הרכבה", 1]]],
+        [["תחבורה ציבורית", "נתיב ציבורי", "נתצ", "נתיב תחבורה"],
+         [["תמרור 501", 1.25], ["איסור נסיעה בנתיב", 1]]],
+        [["שביל אופניים", "נתיב אופניים"],
+         [["שביל אופניים", 1.1], ["שביל", .75]]],
+        [["אופניים חשמליים", "אופניים חשמליות", "אופניים חשמלי",
+          "אופניים חשמלית"],
+         [["אופניים חשמליים", .7]]],
+        [["קורקינט", "גלגינוע", "קורקינט חשמלי"], [["גלגינוע", .7]]],
+        [["אופניים"], [["אופניים", .55]],
+         ["חשמליים", "חשמליות", "שביל אופניים", "נתיב אופניים"]],
+        [["אופנוע", "אופנועים", "קטנוע"], [["אופנוע", .45]]],
+        [["משאית", "משאיות", "רכב כבד", "סמיטריילר"],
+         [["מסחרי", .5], ["משאית", .5]]],
+        [["אוטובוס", "אוטובוסים"], [["אוטובוס", .6]]],
+        [["מונית", "מוניות"], [["מונית", .6]]],
+        [["טרקטורון", "רכב שטח"], [["טרקטורון", .7], ["רכב שטח", .7]]],
+        [["טרקטור", "מכונה ניידת", "שופל"],
+         [["טרקטור", .6], ["מכונה ניידת", .55]]],
+        [["קלנועית"], [["קלנועית", .8]]],
+        [["גרר", "גרירה", "גורר", "חבל", "נגרר", "גרור"],
+         [["מוט חיבור", 1.05], ["גרירת", .95], ["גרור", .8]]],
+        [["לא קשור", "קשור", "מחוזק", "מאובטח", "נפל", "נופל", "נשמט",
+          "עף מהרכב", "מתנדנד", "רופף"],
+         [["אינו מחוזק", 1.2], ["נשמט", 1.1], ["מאובטח", 1.05],
+          ["מחוזק", .9]]],
+        [["חורג", "בולט", "מטען חורג", "יוצא מהרכב"],
+         [["חורג", 1], ["מטען חורג", .95]]],
+        [["משקל יתר", "משקל", "עומס יתר", "עומס", "העמיס", "עמוס"],
+         [["משקל כולל", 1.15], ["מעל המותר", .85], ["משקל", .6]]],
+        [["יותר נוסעים", "נוסעים מעל", "מעל המותר נוסעים", "צפוף",
+          "מלא נוסעים", "יותר מדי נוסעים"],
+         [["במספר העולה", 1.2], ["מעל המותר", 1.1],
+          ["הסעת נוסעים", .9]]],
+        [["בשכר", "הסעה בשכר", "חאפר"], [["בשכר", 1.1]]],
+        [["כהים", "כהה", "מושחר", "מושחרים", "חלונות שחורים", "ציפוי",
+          "שמשה כהה", "וילונות", "חלונות כהים"],
+         [["ציפוי שמשת", 1.2], ["ציפוי", 1.05], ["ראות", .65],
+          ["שמשות", .6]]],
+        [["רועש", "רעש", "רעשים", "אגזוז פתוח", "אגזוז רועש"],
+         [["רעש לא רגיל", 1.2], ["רעש", 1.05]]],
+        [["מעשן", "עשן", "עשן שחור"],
+         [["פולט עשן", 1.2], ["עשן", 1]]],
+        [["נזילה", "מטפטף", "דולף", "נזילת שמן", "נזילת דלק"],
+         [["נזילת", 1.1], ["נזילת שמן", 1.05]]],
+        [["השליך", "זרק מהרכב", "נשרך", "השלכת"],
+         [["השלכת", 1.1], ["נשרך", 1]]],
+        [["דלת", "פתח דלת", "דלת פתוחה"],
+         [["פתיחת דלת", 1.15], ["דלת", .9]]],
+        [["צפר", "צפירה", "צופר", "מצפצף", "צפצף", "צפר בלי הפסקה"],
+         [["הפעלת צופר", 1.15], ["צופר", .95]]],
+        [["משולש אזהרה", "משולש"], [["משולש", .95]]],
+        [["אפוד"], [["אפוד זוהר", 1.15], ["אפוד", 1]]],
+        [["רכבת", "מחסום", "מסילת ברזל", "מסילה"],
+         [["מסילת ברזל", 1.1], ["מחסום", .9], ["מפגש", .8]]],
+        [["טכוגרף", "דיסקה", "שעות נהיגה"],
+         [["טכוגרף", .95], ["דיסק", .85]]],
+        [["נרדם", "עייף", "נרדם בהגה"],
+         [["חוסר שליטה", .85], ["שעות", .7], ["הפסקה", .7]]],
+        [["חומר מסוכן", "חומס", "מכלית"],
+         [["חומר מסוכן", 1], ["חומס", .9]]],
+        [["תחנת אוטובוס", "בתחנה", "תחנת", "תחנה"],
+         [["תחנת אוטובוס", 1.05], ["תחנה", .8]]],
+        [["אי תנועה"], [["אי תנועה", 1.15]]],
+        [["חסם כניסה", "חסם את הכניסה", "בכניסה לחנייה", "בכניסה לחניה"],
+         [["בכניסה לשטח", 1.15], ["כניסה", .8]]],
+        [["על הגשר", "חנה על גשר"], [["עצירה על גשר", 1.2]]],
         [["תלתן", "תלת\"ן", "השבתה", "השבתת", "שימוע"],
-         [["תלתן", 1], ["השבתה", .9], ["שימוע", .9]]]
+         [["תלתן", 1], ["השבתה", .9], ["שימוע", .9]]],
+        [["תמרור"], [["תמרור", .6]]]
       ].map(function (c) {
         return {
           triggers: c[0].map(norm),
-          targets: c[1].map(function (t) { return [norm(t[0]), t[1]]; })
+          targets: c[1].map(function (t) { return [norm(t[0]), t[1]]; }),
+          negatives: (c[2] || []).map(norm),
+          id: c[3] || null
         };
       });
+      var DESC_SPEED_CONCEPT = DESC_CONCEPTS.filter(function (c) {
+        return c.id === "speed";
+      })[0];
 
-      function descVariants(tok) {
-        // בחנייה / הרמזור / והקסדה / בטלפון → also try without prefixes.
-        var vs = [tok], rest = tok;
-        for (var i = 0; i < 2 && rest.length > 2; i++) {
-          if ("והבלמשכ".indexOf(rest.charAt(0)) === -1) break;
-          rest = rest.slice(1);
-          vs.push(rest);
+      /* Vehicle context: q = words in the description, t = words in
+         the section title. Order matters (ebike before bike). */
+      var DESC_VEHICLES = [
+        { id: "ebike",
+          q: ["אופניים חשמליים", "אופניים חשמליות", "אופניים חשמלי"],
+          t: ["אופניים חשמליים", "אופניים חשמליות"] },
+        { id: "scooter", q: ["קורקינט", "גלגינוע"], t: ["גלגינוע"] },
+        { id: "bike", q: ["אופניים"], t: ["אופניים"] },
+        { id: "motorcycle", q: ["אופנוע", "קטנוע"], t: ["אופנוע"] },
+        { id: "bus", q: ["אוטובוס"], t: ["אוטובוס"] },
+        { id: "taxi", q: ["מונית"], t: ["מונית"] },
+        { id: "truck", q: ["משאית", "משאיות", "רכב כבד"],
+          t: ["מסחרי", "משאית"] },
+        { id: "atv", q: ["טרקטורון"], t: ["טרקטורון"] },
+        { id: "tractor", q: ["טרקטור"], t: ["טרקטור"] }
+      ].map(function (v) {
+        return { id: v.id, q: v.q.map(norm), t: v.t.map(norm) };
+      });
+
+      /* Specificity penalty: a title tied to a context the
+         description never mentions ranks below the general section. */
+      var DESC_SPECIFICITY = [
+        { t: "מסחרי", q: ["מסחרי", "משאית", "רכב כבד"] },
+        { t: "רכב איטי", q: ["רכב איטי", "טרקטור", "מכונה"] },
+        { t: "מכונה ניידת", q: ["מכונה ניידת", "מכונה", "שופל"] },
+        { t: "נגרר", q: ["נגרר", "גרור", "גרירה", "גרר"] },
+        { t: "גרור", q: ["גרור", "נגרר", "גרירה", "גרר"] },
+        { t: "תלמידים", q: ["תלמידים", "תלמיד"] },
+        { t: "חומר מסוכן", q: ["חומר מסוכן", "חומס", "מכלית"] },
+        { t: "הדרכה", q: ["הדרכה", "מורה", "שיעור"] },
+        { t: "הורה", q: ["הורה", "הורים", "אבא", "אמא"] },
+        { t: "נוסע", q: ["נוסע", "נוסעים", "נוסעת", "הסיע", "מסיע",
+                        "הסעת"] },
+        { t: "ילד", q: ["ילד", "ילדים", "ילדה", "תינוק", "פעוט",
+                       "בוסטר", "סלקל", "כיסא"] },
+        { t: "נכה", q: ["נכה", "נכים", "תג"] },
+        { t: "לאחר", q: ["לאחר", "לחבר", "למישהו"] },
+        { t: "מחמירות", q: ["מחמירות", "מחמירה"] },
+        { t: "הליכה", q: ["הליכה", "הולך", "הולכת", "רגל"] },
+        { t: "מסילה", q: ["רכבת", "מחסום", "מסילה", "מפגש"] },
+        { t: "מפגש", q: ["רכבת", "מחסום", "מסילה", "מפגש"] },
+        { t: "תחבורה קלה", q: ["קורקינט", "גלגינוע", "אופניים"] },
+        { t: "דו גלגלי", q: ["אופנוע", "קטנוע", "דו גלגלי"] },
+        { t: "תלת גלגלי", q: ["אופנוע", "קטנוע", "תלת גלגלי"] },
+        { t: "תוית", q: ["תוית", "מדבקה"] },
+        { t: "גשר", q: ["גשר"] },
+        { t: "מעקה", q: ["מעקה"] },
+        { t: "גדר", q: ["גדר"] },
+        { t: "צמחייה", q: ["צמחייה", "צמחיה"] },
+        { t: "גרירת", q: ["גרירה", "גרר", "נגרר", "גרור"] },
+        { t: "רחב", q: ["רחב", "רוחב"] },
+        { t: "רוחב", q: ["רוחב", "רחב"] },
+        { t: "גובה", q: ["גובה", "גבוה"] },
+        { t: "סטייה", q: ["סטה", "סטייה", "סטיה", "חתך", "חותך"] },
+        { t: "עקיפ", q: ["עקף", "עקיפה", "עוקף"] },
+        { t: "ללא מתן אות", q: ["אותת", "לאותת", "וינקר", "איתות"] },
+        { t: "הולך רגל", q: ["הולך", "הולכת", "רגל"] },
+        { t: "מכשול", q: ["מכשול", "חסם", "חסימה"] },
+        { t: "בחול", q: ["חול", "חוץ"] },
+        { t: "נהג חדש", q: ["נהג חדש", "מלווה", "צעיר"] },
+        { t: "רכיבה", q: ["רוכב", "רוכבת", "רכיבה", "אופניים",
+                          "קורקינט", "גלגינוע"] },
+        { t: "אין שול", q: ["אין שול"] },
+        { t: "נהג חדש", q: ["נהג חדש", "מלווה", "צעיר"] },
+        { t: "רכיבה", q: ["רוכב", "רוכבת", "רכיבה", "אופניים",
+                          "קורקינט", "גלגינוע"] }
+      ].map(function (sp) {
+        return { t: norm(sp.t), q: sp.q.map(norm) };
+      });
+      var DESC_SECTION_SPEC = [
+        { t: "רכב איטי", q: ["רכב איטי", "טרקטור", "מכונה"] },
+        { t: "מסחרי", q: ["מסחרי", "משאית", "רכב כבד"] },
+        { t: "אוטובוס", q: ["אוטובוס"] },
+        { t: "טרקטור", q: ["טרקטור", "מכונה"] },
+        { t: "מכונה ניידת", q: ["מכונה ניידת", "מכונה", "שופל"] },
+        { t: "מונית", q: ["מונית"] }
+      ].map(function (sp) {
+        return { t: norm(sp.t), q: sp.q.map(norm) };
+      });
+      var DESC_NEGATORS = { "לא": 1, "בלי": 1, "ללא": 1, "אין": 1,
+                            "אינו": 1, "אינה": 1, "בלתי": 1 };
+      var DESC_NEG_MARKERS = { "ללא": 1, "אי": 1, "אינו": 1, "אינה": 1,
+                               "לא": 1, "בלתי": 1, "שלא": 1, "איננו": 1,
+                               "איננה": 1 };
+
+      /* Rarity of title/section words: a rare content word
+         (פרסה, מלוכלכת) is a stronger signal than a common one
+         (רכב, נהיגה). */
+      var DESC_DF = {};
+      records.forEach(function (rec) {
+        var seen = {};
+        (rec.nTitle + " " + rec.nSection).split(" ").forEach(function (w) {
+          if (w.length < 3) return;
+          var st = descStem(w);
+          if (!seen[st]) { seen[st] = true; DESC_DF[st] = (DESC_DF[st] || 0) + 1; }
+        });
+        rec.descTitleWords = rec.nTitle.split(" ");
+        rec.descSpecFlags = DESC_SPECIFICITY.map(function (sp) {
+          return descWordMatch(rec.nTitle, sp.t);
+        });
+        rec.descSectionSpecFlags = DESC_SECTION_SPEC.map(function (sp) {
+          return descWordMatch(rec.nSection, sp.t);
+        });
+        var notUrbanTitle = rec.nTitle.indexOf("לא עירוני") !== -1;
+        rec.descFlags = {
+          notUrban: notUrbanTitle,
+          urbanTitle: !notUrbanTitle &&
+            descWordMatch(rec.nTitle, "עירוני"),
+          highRoad: descWordMatch(rec.nTitle, "מהירה"),
+          passengerTitle: descWordMatch(rec.nTitle, "נוסע"),
+          driverTitle: descWordMatch(rec.nTitle, "נהג"),
+          licenseDriverTitle: descWordMatch(rec.nTitle, "רשיון נהיגה"),
+          licenseVehicleTitle:
+            descWordMatch(rec.nTitle, "רשיון הרכב") ||
+            descWordMatch(rec.nTitle, "רשיון רכב"),
+          infantTitle: descWordMatch(rec.nTitle, "שנה") ||
+            descWordMatch(rec.nTitle, "שלוש"),
+          eightTitle: descWordMatch(rec.nTitle, "שמונה"),
+          sidewalk: descWordMatch(rec.nTitle + " " + rec.nSection, "מדרכ")
+        };
+        rec.descVehicle = null;
+        // A vehicle named only after למעט (נהג חדש… למעט אופנוע,
+        // הסעת ילד… למעט אוטובוס) is an exception, not the subject.
+        var exceptAt = rec.nTitle.indexOf("למעט");
+        var titleSubject = exceptAt === -1
+          ? rec.nTitle : rec.nTitle.slice(0, exceptAt);
+        for (var i = 0; i < DESC_VEHICLES.length; i++) {
+          var v = DESC_VEHICLES[i];
+          if (v.t.some(function (t) {
+            return descWordMatch(titleSubject, t);
+          })) {
+            rec.descVehicle = v.id;
+            break;
+          }
         }
-        return vs;
+      });
+      function descRarity(tok) {
+        var df = DESC_DF[descStem(tok)] || 0;
+        if (df <= 2) return 1.55;
+        if (df <= 6) return 1.35;
+        if (df <= 15) return 1.15;
+        if (df <= 40) return 1;
+        if (df <= 100) return .78;
+        return .58;
       }
+
+      // Session caches: concept-target and content-word field scores
+      // repeat across keystrokes, so each is computed once per record.
+      var DESC_TERM_CACHE = {};
+      var DESC_CONTENT_CACHE = {};
       function descFieldScore(rec, term) {
-        var s = 0;
-        if (rec.nTitle.indexOf(term) !== -1) s += 100;
-        if (rec.nSection.indexOf(term) !== -1) s += 55;
-        if (rec.nTpl && rec.nTpl.indexOf(term) !== -1) s += 45;
-        if (rec.nChk && rec.nChk.indexOf(term) !== -1) s += 40;
-        if (rec.nTalan && rec.nTalan.indexOf(term) !== -1) s += 70;
-        if (rec.nIndictment.indexOf(term) !== -1) s += 38;
-        if (rec.nNotes.indexOf(term) !== -1) s += 16;
-        if (rec.nChapter.indexOf(term) !== -1) s += 10;
-        return s;
+        var cached = DESC_TERM_CACHE[term];
+        if (cached && cached[rec.idx]) return cached[rec.idx];
+        // Strongest field counts in full, the rest at 0.35, so a term
+        // repeated in section + indictment + notes cannot outvote a
+        // title match in another section.
+        var fields = [];
+        if (descWordMatch(rec.nTitle, term)) {
+          fields.push(100 + (term.indexOf(" ") !== -1 ? 25 : 0));
+        }
+        if (descWordMatch(rec.nSection, term)) {
+          fields.push(50 + (term.indexOf(" ") !== -1 ? 15 : 0));
+        }
+        if (rec.nTpl && descWordMatch(rec.nTpl, term)) fields.push(40);
+        if (rec.nChk && descWordMatch(rec.nChk, term)) fields.push(35);
+        if (rec.nTalan && descWordMatch(rec.nTalan, term)) fields.push(65);
+        if (descWordMatch(rec.nIndictment, term)) fields.push(34);
+        if (descWordMatch(rec.nNotes, term)) fields.push(12);
+        if (descWordMatch(rec.nChapter, term)) fields.push(8);
+        var result;
+        if (!fields.length) {
+          result = [0, false];
+        } else {
+          var inTitle = fields[0] >= 100;
+          fields.sort(function (a, b) { return b - a; });
+          var s = fields[0];
+          for (var i = 1; i < fields.length; i++) s += fields[i] * .35;
+          result = [s, inTitle];
+        }
+        if (!cached) cached = DESC_TERM_CACHE[term] = [];
+        cached[rec.idx] = result;
+        return result;
       }
-      // Returns {list, tokens, top, concepts} or null when the text
-      // carries no usable description signal.
+      // Best field score for one content-word variant in one record,
+      // encoded as score + (inTitle ? 100 : 0).
+      function descContentScore(rec, v) {
+        var cached = DESC_CONTENT_CACHE[v];
+        if (cached && cached[rec.idx] !== undefined) {
+          return cached[rec.idx];
+        }
+        var g = 0;
+        if (descWordMatch(rec.nTitle, v)) g = 142;
+        else if (descWordMatch(rec.nSection, v)) g = 24;
+        else if (rec.nTpl && descWordMatch(rec.nTpl, v)) g = 20;
+        else if (descWordMatch(rec.nIndictment, v)) g = 17;
+        else if (descWordMatch(rec.nNotes, v)) g = 6;
+        if (!cached) {
+          if (Object.keys(DESC_CONTENT_CACHE).length > 600) {
+            DESC_CONTENT_CACHE = {};
+          }
+          cached = DESC_CONTENT_CACHE[v] = [];
+        }
+        cached[rec.idx] = g;
+        return g;
+      }
+      // Adjacent description words appearing side by side in the title
+      // (זכות קדימה, חגורת בטיחות, מעבר חציה…) are a strong signal.
+      function descTitlePhrase(rec, aVars, bVars) {
+        var words = rec.descTitleWords;
+        for (var i = 0; i + 1 < words.length; i++) {
+          if (descWordMatchesWord(words[i], aVars) &&
+              descWordMatchesWord(words[i + 1], bVars)) return true;
+        }
+        return false;
+      }
+      // 1 = title phrases the negated noun with a negation marker
+      // (ללא קסדה), -1 = title mentions it without negation (תג נכה
+      // for בלי תג), 0 = not mentioned.
+      function descNegationInTitle(rec, vars) {
+        var words = rec.descTitleWords, found = false;
+        for (var i = 0; i < words.length; i++) {
+          if (!descWordMatchesWord(words[i], vars)) continue;
+          found = true;
+          for (var j = Math.max(0, i - 3);
+               j <= Math.min(words.length - 1, i + 2); j++) {
+            if (j !== i && DESC_NEG_MARKERS[words[j]]) return 1;
+          }
+        }
+        return found ? -1 : 0;
+      }
+
+      /* ---------- learning from choices ----------
+         When a description search (spoken or typed) ends with the
+         officer opening a section, the link between the description
+         words and the chosen section is learned two ways:
+         - locally on this device (localStorage): normalized word
+           stems -> section, weight growing with repeat choices,
+           decaying with a 120-day half-life and capped, so a single
+           mistaken choice cannot lock in;
+         - shared anonymously through the same Abacus counters as the
+           popular-search counting: for each significant description
+           word a hit is sent to key learn-<hash>, where hash is a
+           stable FNV-1a hash of word|code. No free text, no
+           identifiers and no location ever leave the device — only
+           the hash. Later description searches read the counters for
+           their top candidates (session-cached, short timeout;
+           failure means local ranking only) and add a logarithmic
+           bonus. One choice is learned per search, and identical
+           repeats in a session are ignored, against flooding. */
+      var LEARN_STORE = "hana:learn:v1";
+      var LEARN_HIT_BASE =
+        "https://abacus.jasoncameron.dev/hit/hana-avishay-7f3k9x/learn-";
+      var LEARN_GET_BASE =
+        "https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/learn-";
+      function learnHash(s) {
+        var h = 0x811c9dc5;
+        for (var i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return ("0000000" + h.toString(16)).slice(-8);
+      }
+      function loadLearned() {
+        try {
+          var v = JSON.parse(localStorage.getItem(LEARN_STORE) || "[]");
+          if (!Array.isArray(v)) return [];
+          return v.filter(function (e) {
+            return e && typeof e.k === "string" && typeof e.c === "string" &&
+              Array.isArray(e.w) && e.w.length &&
+              typeof e.n === "number" && typeof e.t === "number";
+          });
+        } catch (e) { return []; }
+      }
+      var learnedEntries = loadLearned();
+      var sessionLearned = {};
+      function learnEffectiveN(entry, now) {
+        var ageDays = Math.max(0, (now - entry.t) / 86400000);
+        return entry.n * Math.pow(0.5, ageDays / 120);
+      }
+      function saveLearned(now) {
+        learnedEntries = learnedEntries.filter(function (e) {
+          return learnEffectiveN(e, now) >= 0.2;
+        });
+        if (learnedEntries.length > 400) {
+          learnedEntries.sort(function (a, b) {
+            return learnEffectiveN(b, now) - learnEffectiveN(a, now);
+          });
+          learnedEntries = learnedEntries.slice(0, 400);
+        }
+        try {
+          localStorage.setItem(LEARN_STORE, JSON.stringify(learnedEntries));
+        } catch (e) { /* storage unavailable: learning stays in memory */ }
+      }
+      function hitLearnKey(hash) {
+        var url = LEARN_HIT_BASE + hash; // hash only — never the typed text
+        try {
+          if (typeof fetch === "function") {
+            fetch(url, {
+              method: "GET", mode: "no-cors", keepalive: true,
+              credentials: "omit", referrerPolicy: "no-referrer",
+              cache: "no-store"
+            }).catch(function () { /* learning must never disturb use */ });
+            return;
+          }
+          throw new Error("no fetch");
+        } catch (e) {
+          try {
+            var img = new Image();
+            img.referrerPolicy = "no-referrer";
+            img.src = url;
+          } catch (e2) { /* ignore */ }
+        }
+      }
+      // ctx: {stems, topStems} of the description search that produced
+      // the results; rec: the section the officer opened.
+      function recordLearning(ctx, rec) {
+        if (!ctx || !ctx.stems || !ctx.stems.length || !rec) return;
+        var stems = ctx.stems.slice(0, 12).sort();
+        var sessionKey = stems.join(" ") + "|" + rec.favKey;
+        if (sessionLearned[sessionKey]) return;
+        sessionLearned[sessionKey] = true;
+        var now = Date.now();
+        var found = null;
+        learnedEntries.forEach(function (e) {
+          if (e.k === rec.favKey && e.w.join(" ") === stems.join(" ")) {
+            found = e;
+          }
+        });
+        if (found) {
+          found.n += 1;
+          found.t = now;
+        } else {
+          learnedEntries.push(
+            { k: rec.favKey, c: rec.code, w: stems, n: 1, t: now });
+        }
+        saveLearned(now);
+        (ctx.topStems || []).slice(0, 5).forEach(function (stem) {
+          hitLearnKey(learnHash(stem + "|" + rec.code));
+        });
+      }
+      var sharedLearn = { query: null, byKey: {} };
+      var sharedCache = {}; // hash -> count, for this session
+      var sharedFetchedQueries = {};
+      var sharedTimer = null;
+      function fetchLearnCount(hash) {
+        var controller = typeof AbortController === "function"
+          ? new AbortController() : null;
+        var timer = controller
+          ? setTimeout(function () { controller.abort(); }, 1500) : null;
+        return fetch(LEARN_GET_BASE + hash, {
+          method: "GET", credentials: "omit",
+          referrerPolicy: "no-referrer", cache: "no-store",
+          signal: controller ? controller.signal : undefined
+        }).then(function (r) {
+          return r && r.ok ? r.json() : null;
+        }).then(function (data) {
+          if (timer) clearTimeout(timer);
+          var v = data && typeof data.value === "number" ? data.value : 0;
+          sharedCache[hash] = v > 0 ? v : 0;
+        }).catch(function () {
+          if (timer) clearTimeout(timer);
+          sharedCache[hash] = 0;
+        });
+      }
+      function fetchSharedLearn(qNorm, topStems, scored) {
+        var candidates = scored.slice(0, 8);
+        var stems = topStems.slice(0, 4);
+        var jobs = [];
+        candidates.forEach(function (item) {
+          stems.forEach(function (stem) {
+            var hash = learnHash(stem + "|" + item.rec.code);
+            if (sharedCache[hash] !== undefined) return;
+            sharedCache[hash] = 0; // reserve while the request runs
+            jobs.push(fetchLearnCount(hash));
+          });
+        });
+        Promise.all(jobs).then(function () {
+          if (norm(state.query) !== qNorm) return;
+          var byKey = {}, any = false;
+          candidates.forEach(function (item) {
+            var sum = 0;
+            stems.forEach(function (stem) {
+              var count =
+                sharedCache[learnHash(stem + "|" + item.rec.code)] || 0;
+              if (count > 0) sum += Math.log(1 + count);
+            });
+            var bonus = Math.min(80, 14 * sum);
+            if (bonus > 0) { byKey[item.rec.favKey] = bonus; any = true; }
+          });
+          if (!any) return;
+          sharedLearn = { query: qNorm, byKey: byKey };
+          render();
+        }).catch(function () { /* local ranking only */ });
+      }
+      // Called from render() for description results; debounced so
+      // typing does not fire requests, once per distinct query.
+      function scheduleSharedLearn(qNorm, topStems, scored) {
+        if (!qNorm || !topStems || !topStems.length ||
+            !scored || !scored.length) return;
+        if (sharedFetchedQueries[qNorm]) return;
+        if (typeof fetch !== "function") return;
+        if (sharedTimer) clearTimeout(sharedTimer);
+        sharedTimer = setTimeout(function () {
+          sharedTimer = null;
+          if (norm(state.query) !== qNorm) return;
+          sharedFetchedQueries[qNorm] = true;
+          fetchSharedLearn(qNorm, topStems, scored);
+        }, 600);
+      }
+
+      // Returns {list, tokens, top, concepts, stems, topStems, scored}
+      // or null when the text carries no usable description signal.
       function describeSearch(qNorm, tokens, strictKeys) {
-        var matched = [];
-        DESC_CONCEPTS.forEach(function (concept) {
-          var hit = concept.triggers.some(function (tr) {
-            if (tr.indexOf(" ") !== -1) return qNorm.indexOf(tr) !== -1;
-            return tokens.some(function (tok) {
-              return descVariants(tok).indexOf(tr) !== -1;
+        var tokenVars = tokens.map(descVariants);
+        function hasWord(word) {
+          var wv = descVariants(norm(word));
+          return tokenVars.some(function (vars) {
+            return vars.some(function (v) { return wv.indexOf(v) !== -1; });
+          });
+        }
+        function hasPhrase(phrase) {
+          return descWordMatch(qNorm, norm(phrase));
+        }
+        var matched = DESC_CONCEPTS.filter(function (concept) {
+          if (concept.negatives.some(function (n) {
+            return descWordMatch(qNorm, n);
+          })) return false;
+          return concept.triggers.some(function (tr) {
+            if (tr.indexOf(" ") !== -1) return descWordMatch(qNorm, tr);
+            // Exact trigger among the token's variants: stemming both
+            // sides would let הרכבים fire רכבת through the stem רכב.
+            return tokenVars.some(function (vars) {
+              return vars.indexOf(tr) !== -1;
             });
           });
-          if (hit) matched.push(concept);
         });
+        var hasDigit = tokens.some(function (t) { return /\d/.test(t); });
+        // "נסע 120 בעיר" — a bare speed number implies the speed concept.
+        var speedNum = tokens.some(function (t) {
+          var n = parseInt(t, 10);
+          return /^\d+$/.test(t) && n >= 40 && n <= 250;
+        });
+        if (speedNum && DESC_SPEED_CONCEPT &&
+            matched.indexOf(DESC_SPEED_CONCEPT) === -1) {
+          matched.push(DESC_SPEED_CONCEPT);
+        }
         var content = tokens.filter(function (tok) {
-          return tok.length > 1 && !DESC_FILLER[tok] && !/^\d+$/.test(tok);
+          return tok.length >= 3 && !DESC_FILLER[tok] && !/^\d+$/.test(tok);
         });
         if (!matched.length && !content.length) return null;
+        var contentVars = content.map(function (tok) {
+          return descVariants(tok, true);
+        });
+        // Description word stems for learning: prefix-stripped,
+        // suffix-folded form of each content word (בטלפון→טלפונ,
+        // חגורות→חגור, לאותת→אותת, בחניית/חנייה→חני).
+        var stemByToken = content.map(function (tok) {
+          var base = tok;
+          for (var i = 0; i < 2 && base.length > 3; i++) {
+            if ("והבלמשכ".indexOf(base.charAt(0)) === -1) break;
+            base = base.slice(1);
+          }
+          var stem = descStem(base);
+          var canonical = { "נכימ": "נכה", "רישיונ": "רשיונ",
+                            "רישיונות": "רשיונות", "אות": "אותת",
+                            "צומ": "צומת", "חשמל": "חשמלי" };
+          return canonical[stem] || stem;
+        });
+        var currentStems = [];
+        stemByToken.forEach(function (stem) {
+          if (currentStems.indexOf(stem) === -1) currentStems.push(stem);
+        });
+        var topStems = content
+          .map(function (tok, ci) {
+            return { stem: stemByToken[ci], rarity: descRarity(tok) };
+          })
+          .sort(function (a, b) { return b.rarity - a.rarity; })
+          .map(function (x) { return x.stem; })
+          .filter(function (stem, i, arr) {
+            return arr.indexOf(stem) === i;
+          })
+          .slice(0, 5);
+        var learnBonusByKey = {}, learnBonusByCode = {};
+        if (learnedEntries.length && currentStems.length) {
+          var learnNow = Date.now();
+          var stemSet = {};
+          currentStems.forEach(function (stem) { stemSet[stem] = true; });
+          learnedEntries.forEach(function (entry) {
+            var matchedStems = 0;
+            entry.w.forEach(function (w) {
+              if (stemSet[w]) matchedStems++;
+            });
+            if (!matchedStems) return;
+            var sim = matchedStems /
+              Math.sqrt(entry.w.length * currentStems.length);
+            if (sim < 0.34) return;
+            var strength =
+              1 - Math.exp(-learnEffectiveN(entry, learnNow) / 2.5);
+            var bonus = 95 * sim * strength;
+            learnBonusByKey[entry.k] =
+              (learnBonusByKey[entry.k] || 0) + bonus;
+            learnBonusByCode[entry.c] =
+              (learnBonusByCode[entry.c] || 0) + bonus * 0.5;
+          });
+        }
+
+        /* ---- context flags ---- */
+        var parkingVerb = hasWord("חנה") || hasWord("חניה") ||
+          hasWord("חונה") || hasWord("החנה") ||
+          ((hasWord("עצר") || hasWord("נעצר") || hasWord("עמד") ||
+            hasWord("העמיד")) &&
+           (hasWord("חסם") || hasWord("באמצע") || hasWord("צומת") ||
+            hasWord("מדרכה") || hasWord("מעבר") || hasWord("תחנה") ||
+            hasWord("כניסה")));
+        var pedestrianQ = hasPhrase("הולך רגל") || hasPhrase("הולכי רגל") ||
+          hasPhrase("הולכת רגל");
+        var urbanQ = (hasWord("עיר") || hasWord("עירוני") ||
+          hasWord("שכונה")) && !hasPhrase("לא עירוני") &&
+          !hasPhrase("לא עירונית");
+        var highwayQ = hasWord("אוטוסטרדה") || hasWord("מחוץ") ||
+          ((hasWord("מהיר") || hasWord("מהירה")) &&
+           (hasWord("כביש") || hasWord("דרך"))) ||
+          (hasWord("בין") && hasWord("עירוני"));
+        var taxiQ = hasWord("מונית");
+        var testQ = hasWord("מבחן") || hasWord("סחר") ||
+          hasPhrase("חומר מסוכן");
+        var tachoQ = hasWord("טכוגרף") || hasWord("דיסקה");
+        var enlargedQ = hasWord("מוגדל");
+        var signQ = hasWord("תמרור");
+        var passengerQ = hasWord("נוסע");
+        var driverQ = tokens.indexOf("נהג") !== -1 && !passengerQ;
+        var licenseDriverQ = hasPhrase("רישיון נהיגה") ||
+          hasPhrase("רשיון נהיגה");
+        var licenseVehicleQ = hasPhrase("רישיון רכב") ||
+          hasPhrase("רישיון הרכב") || hasPhrase("רשיון רכב") ||
+          hasWord("טסט");
+        var infantQ = hasWord("תינוק") || hasWord("פעוט");
+        var sidewalkQ = hasWord("מדרכה");
+
+        var queryVehicles = [];
+        DESC_VEHICLES.forEach(function (v) {
+          var hit = v.q.some(function (term) {
+            return term.indexOf(" ") !== -1
+              ? descWordMatch(qNorm, term)
+              : hasWord(term);
+          });
+          if (hit) queryVehicles.push(v.id);
+        });
+        if (queryVehicles.indexOf("ebike") !== -1) {
+          queryVehicles = queryVehicles.filter(function (id) {
+            return id !== "bike";
+          });
+        }
+        // שביל אופניים is a place, not the vehicle, unless riding is said.
+        if ((hasPhrase("שביל אופניים") || hasPhrase("נתיב אופניים")) &&
+            !hasWord("רוכב") && !hasWord("רכיבה")) {
+          queryVehicles = queryVehicles.filter(function (id) {
+            return id !== "bike" && id !== "ebike";
+          });
+        }
+
+        var negated = [];
+        tokens.forEach(function (tok, i) {
+          if (!DESC_NEGATORS[tok]) return;
+          for (var j = i + 1; j <= i + 2 && j < tokens.length; j++) {
+            var t = tokens[j];
+            if (t.length >= 3 && !DESC_FILLER[t] && !/^\d+$/.test(t)) {
+              if (negated.indexOf(t) === -1) negated.push(t);
+              break;
+            }
+          }
+        });
+        var negatedVars = negated.map(function (tok) {
+          return descVariants(tok, true);
+        });
+        var negatedSet = {};
+        negated.forEach(function (tok) { negatedSet[tok] = true; });
+        var specPresent = DESC_SPECIFICITY.map(function (sp) {
+          return sp.q.some(function (term) {
+            return descWordMatch(qNorm, term);
+          });
+        });
+        var sectionSpecPresent = DESC_SECTION_SPEC.map(function (sp) {
+          return sp.q.some(function (term) {
+            return descWordMatch(qNorm, term);
+          });
+        });
+
         var out = [];
         records.forEach(function (rec) {
           var s = 0, titleSignals = 0;
           matched.forEach(function (concept) {
             var best = 0, inTitle = false;
             concept.targets.forEach(function (t) {
-              var fs = descFieldScore(rec, t[0]) * t[1];
+              var scored = descFieldScore(rec, t[0]);
+              var fs = scored[0] * t[1];
               if (fs > best) best = fs;
-              if (rec.nTitle.indexOf(t[0]) !== -1) inTitle = true;
+              if (scored[1]) inTitle = true;
             });
             s += best;
             if (inTitle) titleSignals++;
           });
-          content.forEach(function (tok) {
+          var negTitleCache = {};
+          function negTitleFor(tok, vars) {
+            if (negTitleCache[tok] === undefined) {
+              negTitleCache[tok] = descNegationInTitle(rec, vars);
+            }
+            return negTitleCache[tok];
+          }
+          content.forEach(function (tok, ci) {
             var g = 0, inTitle = false;
-            descVariants(tok).forEach(function (v) {
-              if (v.length < 2) return;
-              if (rec.nTitle.indexOf(v) !== -1) { g = Math.max(g, 34); inTitle = true; }
-              else if (rec.nSection.indexOf(v) !== -1) g = Math.max(g, 20);
-              else if (rec.nIndictment.indexOf(v) !== -1) g = Math.max(g, 13);
-              else if (rec.nNotes.indexOf(v) !== -1) g = Math.max(g, 6);
+            // A negated noun (בלי תג, אין אורות) must not score as a
+            // positive title match when the title has no negation.
+            if (negatedSet[tok] &&
+                negTitleFor(tok, contentVars[ci]) === -1) {
+              return;
+            }
+            contentVars[ci].forEach(function (v) {
+              if (g >= 42 || v.length < 2) return;
+              var coded = descContentScore(rec, v);
+              if (coded >= 100) { g = 42; inTitle = true; }
+              else if (coded > g) g = coded;
             });
-            s += g;
+            s += g * descRarity(tok);
             if (inTitle) titleSignals++;
           });
-          if (content.length >= 2 &&
-              rec.nTitle.indexOf(content.join(" ")) !== -1) s += 60;
-          if (titleSignals >= 2) s += Math.min(90, 45 * (titleSignals - 1));
+          var phrases = 0;
+          for (var pi = 0; pi + 1 < content.length; pi++) {
+            if (descTitlePhrase(rec, contentVars[pi], contentVars[pi + 1])) {
+              phrases++;
+            }
+          }
+          s += Math.min(90, 45 * phrases);
+          if (titleSignals >= 2) {
+            s += Math.min(110, 42 * (titleSignals - 1));
+          }
+          s += Math.min(95, Math.max(learnBonusByKey[rec.favKey] || 0,
+                                     learnBonusByCode[rec.code] || 0));
+          if (sharedLearn.query === qNorm) {
+            s += sharedLearn.byKey[rec.favKey] || 0;
+          }
           if (s <= 0) return;
+
+          /* ---- context bonuses ---- */
+          if (rec.chapterIdx === 7 && parkingVerb) s += 45;
+          if (rec.descVehicle &&
+              queryVehicles.indexOf(rec.descVehicle) !== -1) s += 28;
+          if (sidewalkQ && rec.descFlags.sidewalk) s += 55;
+          if (licenseDriverQ && rec.descFlags.licenseDriverTitle) s += 45;
+          if (licenseVehicleQ && rec.descFlags.licenseVehicleTitle) s += 45;
+          if (infantQ && rec.descFlags.infantTitle) s += 30;
+          var notUrban = rec.descFlags.notUrban;
+          var urbanTitle = rec.descFlags.urbanTitle;
+          if (urbanQ && urbanTitle) s += 35;
+          if (highwayQ && rec.descFlags.highRoad) s += 35;
+          if (passengerQ && rec.descFlags.passengerTitle) s += 30;
+          if (driverQ && rec.descFlags.driverTitle) s += 18;
+          negated.forEach(function (tok, ni) {
+            if (negTitleFor(tok, negatedVars[ni]) === 1) s += 40;
+          });
+
+          /* ---- context penalties ---- */
           if (rec.chapterIdx === 9) s *= .82; // camera chapter
+          if (rec.chapterIdx === 7 && !parkingVerb) s *= .8;
+          if (rec.section === "הולכי רגל" && !pedestrianQ) s *= .55;
+          if (rec.section.indexOf("מונית") === 0 && !taxiQ) s *= .6;
+          if (rec.section.indexOf("רכב במבחן") === 0 && !testQ) s *= .6;
+          if (rec.section === "טכוגרף" && !tachoQ) s *= .65;
+          if (rec.section.indexOf("קנס מוגדל") !== -1 && !enlargedQ) s *= .85;
+          if (rec.section.indexOf("תמרור 426") !== -1 && !signQ) s *= .88;
+          if (rec.descVehicle &&
+              queryVehicles.indexOf(rec.descVehicle) === -1) {
+            s *= queryVehicles.length ? .58 : .78;
+          }
+          DESC_SPECIFICITY.forEach(function (sp, si) {
+            if (!specPresent[si] && rec.descSpecFlags[si]) s *= .8;
+          });
+          DESC_SECTION_SPEC.forEach(function (sp, si) {
+            if (!sectionSpecPresent[si] && rec.descSectionSpecFlags[si]) {
+              s *= .85;
+            }
+          });
           if (rec.nTitle.indexOf("מורה") !== -1 &&
               qNorm.indexOf("מורה") === -1) s *= .55;
-          if (strictKeys && strictKeys[rec.key]) s += 90;
+          if (!hasDigit && /\d/.test(rec.title)) s *= .88;
+          if (urbanQ && (notUrban || rec.descFlags.highRoad)) s *= .72;
+          if (highwayQ && urbanTitle) s *= .75;
+          if (licenseDriverQ && rec.descFlags.licenseVehicleTitle) {
+            s *= .78;
+          }
+          if (licenseVehicleQ && rec.descFlags.licenseDriverTitle) {
+            s *= .78;
+          }
+          if (infantQ && rec.descFlags.eightTitle) s *= .85;
+          negated.forEach(function (tok, ni) {
+            if (negTitleFor(tok, negatedVars[ni]) === -1) s *= .85;
+          });
+          if (strictKeys && strictKeys[rec.key]) s += 30;
           out.push({ rec: rec, score: s });
         });
         if (!out.length) return null;
@@ -2162,11 +3086,11 @@
           return b.score - a.score || a.rec.idx - b.rec.idx;
         });
         var top = out[0].score;
-        if (!matched.length && top < 34) return null;
-        var floor = Math.max(28, top * .32);
-        var list = out.filter(function (x) { return x.score >= floor; })
-                      .slice(0, 24)
-                      .map(function (x) { return x.rec; });
+        if (!matched.length && top < 38) return null;
+        var floor = Math.max(30, top * .3);
+        var scored = out.filter(function (x) { return x.score >= floor; })
+                        .slice(0, 24);
+        var list = scored.map(function (x) { return x.rec; });
         var hl = content.slice();
         matched.forEach(function (concept) {
           concept.targets.forEach(function (t) {
@@ -2175,7 +3099,9 @@
             });
           });
         });
-        return { list: list, tokens: hl, top: top, concepts: matched.length };
+        return { list: list, tokens: hl, top: top,
+                 concepts: matched.length, stems: currentStems,
+                 topStems: topStems, scored: scored };
       }
 
       function compute() {
@@ -2200,17 +3126,27 @@
         out.sort(function (a, b) { return b.score - a.score || a.rec.idx - b.rec.idx; });
         var strictList = out.map(function (x) { return x.rec; });
 
-        // Description ranking for a spoken/typed description; short
-        // keyword, code and sign searches stay on the exact search.
+        // Description ranking for a spoken/typed description; chips,
+        // codes and sign numbers stay on the exact search. A two-word
+        // phrase naming a known concept (פנס שרוף, חנה באדום לבן) is
+        // ranked by content too, as is any longer phrase, a phrase
+        // with description filler, or a phrase the exact search
+        // cannot answer at all.
         var hasDigit = tokens.some(function (t) { return /\d/.test(t); });
         var hasFiller = tokens.some(function (t) { return DESC_FILLER[t]; });
-        if (tokens.length >= 3 || hasFiller || strictList.length === 0) {
+        var isChip = CHIPS.some(function (c) { return norm(c) === qNorm; });
+        if (!isChip &&
+            (tokens.length >= 2 || hasFiller || strictList.length === 0)) {
           var strictKeys = {};
           strictList.forEach(function (rec) { strictKeys[rec.key] = true; });
           var desc = describeSearch(qNorm, tokens, strictKeys);
-          if (desc && desc.list.length && (!hasDigit || desc.concepts > 0) &&
-              (strictList.length === 0 || tokens.length >= 3 || hasFiller)) {
-            return { list: desc.list, tokens: desc.tokens, described: true };
+          if (desc && desc.list.length &&
+              ((desc.concepts > 0 && !hasDigit) ||
+               ((strictList.length === 0 || tokens.length >= 3 ||
+                 hasFiller) && (!hasDigit || desc.concepts > 0)))) {
+            return { list: desc.list, tokens: desc.tokens, described: true,
+                     stems: desc.stems, topStems: desc.topStems,
+                     scored: desc.scored };
           }
         }
         return { list: strictList, tokens: tokens };
@@ -2932,6 +3868,22 @@
             norm(state.query) === norm(btn.getAttribute("data-term")) ? "true" : "false");
         });
 
+        if (searching && res.described) {
+          var learnQuery = norm(state.query);
+          if (!state.learnContext ||
+              state.learnContext.query !== learnQuery) {
+            state.learnContext = { query: learnQuery, stems: res.stems,
+                                   topStems: res.topStems,
+                                   consumed: false };
+          } else {
+            state.learnContext.stems = res.stems;
+            state.learnContext.topStems = res.topStems;
+          }
+          scheduleSharedLearn(learnQuery, res.topStems, res.scored);
+        } else {
+          state.learnContext = null;
+        }
+
         if (total === 0) {
           els.moreWrap.innerHTML = "";
           if (!searching && state.view === "favs" && favExistingCount() === 0) {
@@ -2960,8 +3912,8 @@
         els.count.innerHTML = ((!searching && state.view === "favs")
             ? total + (total === 1 ? " סעיף במועדפים" : " סעיפים במועדפים")
             : searching && res.described
-              ? total + (total === 1 ? " סעיף מתאים לתיאור" : " סעיפים מתאימים לתיאור") +
-                " · המתאים ביותר ראשון"
+              ? total + (total === 1 ? " סעיף מתאים" : " סעיפים מתאימים") +
+                " · המתאים ביותר ראשון · החיפוש לומד מהבחירות"
               : searching
                 ? total + (total === 1 ? " תוצאה מכל הסעיפים" : " תוצאות מכל הסעיפים")
                 : total + (total === 1 ? " תוצאה" : " תוצאות")) +
@@ -3397,6 +4349,16 @@
         state.openKey = state.openKey === key ? null : key;
         if (state.openKey) els.q.blur();
         if (state.openKey && state.query.trim()) recordSearch(state.query);
+        if (state.openKey && state.learnContext &&
+            !state.learnContext.consumed) {
+          for (var li = 0; li < current.length; li++) {
+            if (current[li].key === key) {
+              recordLearning(state.learnContext, current[li]);
+              state.learnContext.consumed = true;
+              break;
+            }
+          }
+        }
         render();
         if (state.openKey) {
           var card = els.results.querySelector('[data-key="' + key + '"]');
