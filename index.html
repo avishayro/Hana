@@ -1430,7 +1430,9 @@
         moreWrap: document.getElementById("moreWrap")
       };
 
-      var state = { query: "", shown: PAGE_SIZE, openKey: null, view: "all", openTpl: null };
+      // locationOpen: the user explicitly tapped the location tab, so it
+      // is shown even while text is still sitting in the search box.
+      var state = { query: "", shown: PAGE_SIZE, openKey: null, view: "all", openTpl: null, locationOpen: false };
       var current = [];
 
       /* ---------- favorites + recent searches (saved on this device) ---------- */
@@ -1730,7 +1732,10 @@
          always runs over every section, whichever tab the user is in
          (all / favorites / templates / location). The tab only decides
          what is shown when the search box is empty, and clearing the
-         search returns to that tab. */
+         search returns to that tab. The one exception is an explicit
+         tap on the location tab (state.locationOpen): it opens the
+         location view right away, keeping the query in the box, and
+         typing in the box again brings the search results back. */
       function isSearching() { return state.query.trim() !== ""; }
 
       function compute() {
@@ -2443,9 +2448,12 @@
         // The search bar stays available on every tab. While searching,
         // the all-sections results replace the current tab's content;
         // the tab itself is kept, so clearing the search returns to it.
+        // An explicit tap on the location tab wins over the search
+        // results, though: the location view opens even with text in
+        // the box (the query is kept, not cleared).
         els.searchbar.hidden = false;
         var inTemplates = !searching && state.view === "templates";
-        var inLocation = !searching && state.view === "location";
+        var inLocation = state.view === "location" && (!searching || state.locationOpen);
         els.offensesView.hidden = inTemplates || inLocation;
         els.templatesView.hidden = !inTemplates;
         els.locationView.hidden = !inLocation;
@@ -2521,12 +2529,16 @@
       function setQuery(v) {
         state.query = v;
         els.q.value = v;
+        state.locationOpen = false;
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
       }
       function setView(v) {
         state.view = v;
+        // Switching to the location tab is an explicit request to see
+        // it now, even if the search box still holds text.
+        state.locationOpen = v === "location";
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
@@ -2536,6 +2548,7 @@
         // so clearing a search returns to that tab.
         if (recentTimer) { clearTimeout(recentTimer); recentTimer = null; }
         state.query = "";
+        state.locationOpen = false;
         state.shown = PAGE_SIZE; state.openKey = null;
         els.q.value = "";
         render();
@@ -2544,6 +2557,9 @@
 
       els.q.addEventListener("input", function () {
         state.query = els.q.value;
+        // Typing again means searching again: results replace the
+        // location view that was opened over the previous query.
+        state.locationOpen = false;
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
@@ -2575,11 +2591,12 @@
       els.viewFavs.addEventListener("click", function () { if (state.view !== "favs") setView("favs"); });
       els.viewTemplates.addEventListener("click", function () { if (state.view !== "templates") setView("templates"); });
       els.viewLocation.addEventListener("click", function () {
-        if (state.view !== "location") setView("location");
-        // While a search is showing its all-sections results over the
-        // location tab, don't fetch a location behind them; render()
-        // fetches it when the search is cleared and the tab reappears.
-        if (!locState.tried && !isSearching()) locate();
+        // Always (re)open the location view, even when the location tab
+        // is already the current one but search results are covering
+        // it because the search box still holds text.
+        els.q.blur();
+        setView("location");
+        if (!locState.tried) locate();
       });
       els.clearTplSearch.addEventListener("click", function () { setQuery(""); els.q.focus(); });
       els.recentChips.addEventListener("click", function (ev) {
