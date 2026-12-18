@@ -686,7 +686,15 @@
       }
       .chk-search { margin: 14px 0 4px; }
       .chk-search-label { display: block; margin: 0 0 6px; font-weight: 800; font-size: 1.02rem; }
-      .chk-search-field { position: relative; }
+      .chk-search-row { display: flex; gap: 8px; align-items: stretch; }
+      .chk-search-field { position: relative; flex: 1; min-width: 0; }
+      .chk-mic-btn { width: 54px; min-height: 54px; border-radius: 12px; }
+      .chk-mic-btn svg { width: 25px; height: 25px; }
+      .chk-voice-status {
+        margin: 8px 2px 0; font-weight: 700; font-size: .98rem; color: var(--ink-2);
+      }
+      .chk-voice-status[hidden] { display: none; }
+      .chk-voice-status.error { color: var(--court); }
       .chk-search-field input {
         width: 100%; min-height: 54px;
         padding: 11px 46px 11px 50px;
@@ -838,8 +846,9 @@
         border: 0; border-radius: 9px; background: transparent; color: var(--ink-2);
       }
       .chk-free-act svg { width: 100%; height: 100%; display: block; }
+      .chk-free-row { display: flex; gap: 8px; align-items: stretch; }
       .chk-free textarea {
-        width: 100%; min-height: 58px; padding: 11px 12px;
+        flex: 1; min-width: 0; min-height: 58px; padding: 11px 12px;
         font: inherit; color: inherit; font-size: 1.06rem; line-height: 1.4;
         background: var(--surface-2);
         border: 1.5px solid var(--line); border-radius: 12px;
@@ -3652,7 +3661,10 @@
         "הגה": ["היגוי", "כידון"], "וישר": ["מגבימ"], "וישרימ": ["מגבימ"],
         "בורג": ["ברגימ"], "קרע": ["קרוע"],
         "שחוק": ["שחיקה"], "שחיקה": ["שחוק"],
-        "פג": ["תוקפ"], "פקע": ["תוקפ"], "טסט": ["תוקפ"]
+        "פג": ["תוקפ"], "פקע": ["תוקפ"], "טסט": ["תוקפ"],
+        "חגורת": ["חגורות"], "מראת": ["מראות"], "שמשת": ["שמשות"],
+        "שבורה": ["שבורות", "שבור"], "קרועה": ["קרועות", "קרוע"],
+        "חסרה": ["חסרות", "חסר"]
       };
       var CHK_KEYWORDS = ["צמיג", "בלמים", "פנס", "נזילה", "חגורות", "מראות"];
       function chkTokens() {
@@ -3849,6 +3861,16 @@
             "</li>";
         }).join("");
       }
+      var CHK_MIC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
+      function chkMicBtnHtml(target, label) {
+        return '<button type="button" class="mic-btn chk-mic-btn" data-chk-voice="' + target +
+               '" aria-pressed="false" aria-label="' + label + '" title="' + label + '">' +
+               CHK_MIC_SVG + "</button>";
+      }
+      function chkVoiceStatusHtml(target) {
+        return '<p class="chk-voice-status" data-chk-voice-status="' + target +
+               '" role="status" aria-live="polite" hidden></p>';
+      }
       function chkFreeHtml(vehicle) {
         var n = chkFreeList(vehicle.id).length;
         var editing = chkState.freeEditId !== null;
@@ -3857,9 +3879,12 @@
                 '<span class="chk-free-count" data-chk-free-count>' +
                 (n ? n + (n === 1 ? " ליקוי" : " ליקויים") : "") + "</span></div>";
         html += '<ul class="chk-free-list" data-chk-free-list>' + chkFreeListHtml(vehicle) + "</ul>";
-        html += '<textarea data-chk-free-text rows="2" maxlength="500"' +
-                ' placeholder="ליקוי שלא מופיע בצ׳ק ליסט — כתבו אותו כאן…"' +
-                ' aria-label="ליקוי נוסף במלל חופשי">' + esc(chkState.freeDraft) + "</textarea>";
+        html += '<div class="chk-free-row">' +
+                '<textarea data-chk-free-text rows="2" maxlength="500"' +
+                ' placeholder="ליקוי שלא מופיע בצ׳ק ליסט — כתבו או אמרו אותו כאן…"' +
+                ' aria-label="ליקוי נוסף במלל חופשי">' + esc(chkState.freeDraft) + "</textarea>" +
+                chkMicBtnHtml("free", "הוספת ליקוי בקול") + "</div>";
+        html += chkVoiceStatusHtml("free");
         html += '<span class="chk-free-sev-label">חומרת הליקוי</span>';
         html += '<div class="chk-free-sev" role="group" aria-label="חומרת הליקוי החופשי">' +
                 '<button type="button" data-chk-free-sev="immediate" aria-pressed="' +
@@ -3898,13 +3923,15 @@
       }
       function chkSearchHtml() {
         var html = '<div class="chk-search"><span class="chk-search-label">חיפוש ליקוי לפי מילת מפתח</span>';
-        html += '<div class="chk-search-field">' +
+        html += '<div class="chk-search-row"><div class="chk-search-field">' +
           '<svg class="chk-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>' +
           '<input type="search" data-chk-search value="' + esc(chkState.query) + '"' +
           ' placeholder="לדוגמה: צמיג, פנס, נזילה, חגורה…" aria-label="חיפוש ליקוי לפי מילת מפתח"' +
           ' autocomplete="off" enterkeyhint="search">' +
           '<button type="button" class="chk-search-clear' + (chkState.query ? " on" : "") +
-          '" data-chk-clear-search aria-label="ניקוי חיפוש הליקוי">×</button></div>';
+          '" data-chk-clear-search aria-label="ניקוי חיפוש הליקוי">×</button></div>' +
+          chkMicBtnHtml("search", "חיפוש קולי של ליקוי") + "</div>";
+        html += chkVoiceStatusHtml("search");
         html += '<div class="chk-kw-chips" role="group" aria-label="מילות מפתח נפוצות">';
         CHK_KEYWORDS.forEach(function (kw) {
           html += '<button type="button" data-chk-kw="' + esc(kw) + '" aria-pressed="' +
@@ -4006,6 +4033,7 @@
         return html;
       }
       function chkInnerHtml() {
+        chkStopVoice(); // the checklist DOM is rebuilt; dictation targets are gone
         var vehicle = chkVehicle();
         if (chkState.finished) return chkSummaryHtml(vehicle, chkCounts(vehicle));
         var counts = chkCounts(vehicle);
@@ -4027,7 +4055,7 @@
                 (counts.defects ? "" : " disabled") + ">איפוס סימונים</button></div>";
         html += '<div class="chk-bar" aria-hidden="true"><div class="chk-bar-fill" style="width:' +
                 (counts.total ? Math.round(counts.done * 100 / counts.total) : 0) + '%"></div></div>';
-        html += '<p class="chk-hint">סמנו כל ליקוי שנמצא בבדיקה. ברכיב שיש ממנו כמה, בחרו איזה מהם אינו תקין. ליקוי שאינו ברשימה הוסיפו במלל חופשי למטה. הסימונים אינם נשמרים.</p>';
+        html += '<p class="chk-hint">סמנו כל ליקוי שנמצא בבדיקה. ברכיב שיש ממנו כמה, בחרו איזה מהם אינו תקין. ליקוי שאינו ברשימה הוסיפו במלל חופשי למטה — בהקלדה או בקול. הסימונים אינם נשמרים.</p>';
         html += chkSearchHtml();
         var filtered = chkFiltered(vehicle);
         html += '<p class="chk-search-status" data-chk-status role="status"' +
@@ -4371,6 +4399,7 @@
           if (recog) { try { recog.stop(); } catch (e) { /* already stopped */ } }
           return;
         }
+        chkStopVoice(); // one recognizer at a time
         if (!SpeechRec) {
           voiceSay("הדפדפן לא תומך בחיפוש קולי — אפשר להקליד את התיאור בשדה החיפוש.", true);
           els.q.focus();
@@ -4439,6 +4468,182 @@
           voiceSay("הזיהוי הקולי נכשל — נסו שוב, או הקלידו את התיאור.", true);
         }
       });
+      /* ---------- voice inside the 6055 checklist ----------
+         Same Hebrew (he-IL) recognizer as the main voice search,
+         aimed at two fields: the defect keyword search (the
+         transcript filters the checklist) and the free-text defect
+         box (the transcript fills the draft; severity and adding
+         stay manual, as with typing). One recognizer at a time:
+         starting here stops the main search, and vice versa. */
+      var chkRecog = null, chkVoiceTarget = null;
+      function chkVoiceEls(target) {
+        var section = document.querySelector(".chk-section");
+        if (!section) return {};
+        return {
+          section: section,
+          btn: section.querySelector('[data-chk-voice="' + target + '"]'),
+          status: section.querySelector('[data-chk-voice-status="' + target + '"]'),
+          field: section.querySelector(target === "search"
+            ? "[data-chk-search]" : "[data-chk-free-text]")
+        };
+      }
+      function chkVoiceSay(target, msg, isError) {
+        var status = chkVoiceEls(target).status;
+        if (!status) return;
+        status.hidden = !msg;
+        status.textContent = msg || "";
+        status.className = "chk-voice-status" + (isError ? " error" : "");
+      }
+      function chkVoiceUi(target, on) {
+        var btn = chkVoiceEls(target).btn;
+        if (!btn) return;
+        btn.classList.toggle("listening", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.setAttribute("aria-label", on
+          ? "מקשיב — לחצו כדי לעצור"
+          : (target === "search" ? "חיפוש קולי של ליקוי" : "הוספת ליקוי בקול"));
+      }
+      function chkStopVoice() {
+        if (chkRecog) { try { chkRecog.stop(); } catch (e) { /* already stopped */ } }
+      }
+      // How many checklist items (current vehicle) a spoken query matches.
+      function chkVoiceMatchCount(text) {
+        var tokens = norm(text).split(" ").filter(function (x) { return x !== ""; });
+        if (!tokens.length) return 0;
+        var n = 0;
+        chkVehicle().categories.forEach(function (cat) {
+          cat.items.forEach(function (item) {
+            if (chkItemMatches(cat, item, tokens)) n++;
+          });
+        });
+        return n;
+      }
+      // A spoken phrase ("יש נזילה מהמנוע") rarely matches item wording
+      // word-for-word, and the keyword filter needs every word to match.
+      // When the full phrase matches nothing, keep only the words that
+      // match some item, so the filter still lands on the defect.
+      function chkVoiceQuery(text) {
+        if (chkVoiceMatchCount(text) > 0) return text;
+        var kept = text.split(/\s+/).filter(function (word) {
+          return word && chkVoiceMatchCount(word) > 0;
+        });
+        if (!kept.length) return text;
+        if (chkVoiceMatchCount(kept.join(" ")) > 0) return kept.join(" ");
+        // The kept words match different items ("מראה שבורה"): fall back
+        // to the most specific one (fewest matches) rather than nothing.
+        var best = kept[0], bestCount = chkVoiceMatchCount(kept[0]);
+        kept.forEach(function (word) {
+          var c = chkVoiceMatchCount(word);
+          if (c < bestCount) { bestCount = c; best = word; }
+        });
+        return best;
+      }
+      function chkVoiceStart(target) {
+        if (chkVoiceTarget) { chkStopVoice(); return; } // tap again stops
+        var fallback = target === "search"
+          ? "או הקלידו מילת מפתח בשדה החיפוש."
+          : "או כתבו את הליקוי בשדה.";
+        if (!SpeechRec) {
+          chkVoiceSay(target, (target === "search"
+            ? "הדפדפן לא תומך בחיפוש קולי — אפשר להקליד מילת מפתח בשדה החיפוש."
+            : "הדפדפן לא תומך בהכתבה קולית — אפשר לכתוב את הליקוי בשדה."), true);
+          var noRecField = chkVoiceEls(target).field;
+          if (noRecField) noRecField.focus();
+          return;
+        }
+        if (listening && recog) {
+          try { recog.stop(); } catch (e) { /* already stopped */ }
+        }
+        var baseDraft = chkState.freeDraft.trim();
+        var gotFinal = false, errored = false;
+        var r = new SpeechRec();
+        chkRecog = r;
+        chkVoiceTarget = target;
+        r.lang = "he-IL";
+        r.interimResults = true;
+        r.maxAlternatives = 3;
+        r.continuous = false;
+        r.onstart = function () {
+          chkVoiceUi(target, true);
+          chkVoiceSay(target, target === "search"
+            ? "מקשיב… אמרו את הליקוי, למשל: ״צמיג״ או ״נזילה״"
+            : "מקשיב… אמרו את הליקוי שמצאתם");
+        };
+        r.onresult = function (ev) {
+          var interim = "";
+          for (var i = ev.resultIndex; i < ev.results.length; i++) {
+            var result = ev.results[i];
+            if (!result.isFinal) { interim += result[0].transcript; continue; }
+            var alternatives = [];
+            for (var j = 0; j < result.length; j++) {
+              alternatives.push(result[j].transcript.replace(/\s+/g, " ").trim());
+            }
+            alternatives = alternatives.filter(function (x) { return x !== ""; });
+            if (!alternatives.length) continue;
+            gotFinal = true;
+            chkVoiceSay(target, "");
+            var elsNow = chkVoiceEls(target);
+            if (target === "search") {
+              // Prefer the alternative that matches the checklist best.
+              var best = alternatives[0], bestCount = -1;
+              alternatives.forEach(function (alt) {
+                var c = chkVoiceMatchCount(chkVoiceQuery(alt));
+                if (c > bestCount) { bestCount = c; best = alt; }
+              });
+              chkState.query = chkVoiceQuery(best);
+              if (elsNow.field) elsNow.field.value = chkState.query;
+              if (elsNow.section) chkApplyFilter(elsNow.section);
+            } else {
+              chkState.freeDraft = (baseDraft ? baseDraft + " " : "") +
+                alternatives[0];
+              chkState.freeDraft = chkState.freeDraft.slice(0, 500);
+              baseDraft = chkState.freeDraft;
+              if (elsNow.section) chkRefreshFree(elsNow.section);
+            }
+          }
+          if (interim && !gotFinal) {
+            var field = chkVoiceEls(target).field;
+            if (field) {
+              field.value = target === "search"
+                ? interim
+                : (baseDraft ? baseDraft + " " : "") + interim;
+            }
+          }
+        };
+        r.onerror = function (ev) {
+          errored = true;
+          if (ev.error === "aborted") { chkVoiceSay(target, ""); return; }
+          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+            chkVoiceSay(target, "אין הרשאה למיקרופון — אפשר לאשר בהגדרות הדפדפן, " + fallback, true);
+          } else if (ev.error === "no-speech") {
+            chkVoiceSay(target, "לא נשמע דיבור — נסו שוב, " + fallback, true);
+          } else if (ev.error === "audio-capture") {
+            chkVoiceSay(target, "לא נמצא מיקרופון — " + fallback, true);
+          } else if (ev.error === "network") {
+            chkVoiceSay(target, "שירות הזיהוי הקולי לא זמין כרגע — " + fallback, true);
+          } else {
+            chkVoiceSay(target, "הזיהוי הקולי נכשל — נסו שוב, " + fallback, true);
+          }
+        };
+        r.onend = function () {
+          if (chkRecog === r) { chkRecog = null; chkVoiceTarget = null; }
+          chkVoiceUi(target, false);
+          if (!gotFinal) {
+            var field = chkVoiceEls(target).field;
+            if (field) {
+              field.value = target === "search" ? chkState.query : chkState.freeDraft;
+            }
+            if (!errored) chkVoiceSay(target, "");
+          }
+        };
+        try {
+          r.start();
+        } catch (e) {
+          if (chkRecog === r) { chkRecog = null; chkVoiceTarget = null; }
+          chkVoiceUi(target, false);
+          chkVoiceSay(target, "הזיהוי הקולי נכשל — נסו שוב, " + fallback, true);
+        }
+      }
       els.viewAll.addEventListener("click", function () { if (state.view !== "all") setView("all"); });
       els.viewFavs.addEventListener("click", function () { if (state.view !== "favs") setView("favs"); });
       els.viewTemplates.addEventListener("click", function () { if (state.view !== "templates") setView("templates"); });
@@ -4468,6 +4673,11 @@
       els.clearAll.addEventListener("click", clearAll);
 
       els.results.addEventListener("click", function (ev) {
+        var chkVoiceBtn = ev.target.closest("[data-chk-voice]");
+        if (chkVoiceBtn) {
+          chkVoiceStart(chkVoiceBtn.getAttribute("data-chk-voice"));
+          return;
+        }
         var finishBtn = ev.target.closest("[data-chk-finish]");
         if (finishBtn) {
           chkCommitFree(); // a typed-but-not-added defect still counts
