@@ -1334,8 +1334,11 @@
             המשטרתיים העדכניים ולאמת מולם את הסעיף, נוסח האישום, הקנס והנקודות.
           </p>
           <p>
-            מתבצעת ספירה אנונימית של מונחי חיפוש נפוצים לצורך שיפור הממשק,
-            בלי פרטים מזהים. בנוסף, כדי לשפר את החיפוש לפי תיאור, נלמדים
+            מתבצעת ספירה אנונימית ומצטברת של מספר החיפושים ושל מילות
+            מפתח נפוצות מתוכן החיפוש, מתוך מילון מוגדר מראש (למשל
+            ״טלפון״, ״חנייה״ או ״רמזור״), לצורך שיפור הממשק. לא נשלחים
+            משפטי חיפוש שלמים, מספרים, שמות או פרטים מזהים. בנוסף, כדי
+            לשפר את החיפוש לפי תיאור, נלמדים
             באופן אנונימי קשרים בין תיאורי עבירה לסעיף שנבחר: נשלח רק
             גיבוב של מילים בודדות מהתיאור ומספר הסעיף, בלי טקסט חופשי,
             בלי פרטים מזהים ובלי מיקום. הלימוד נשמר גם במכשיר עצמו.
@@ -1429,9 +1432,11 @@
       var CHIPS = ["טלפון נייד", "מהירות", "חגורות בטיחות", "חנייה", "מעבר חציה", "רמזור",
                    "אופניים חשמליים", "גלגינוע", "זכות קדימה", "קסדה"];
 
-      /* Popular-search counting: only the predefined terms below are ever
-         counted, by their Latin id (Abacus key "search-<id>" in namespace
-         hana-avishay-7f3k9x). The user's typed text is never sent anywhere.
+      /* Popular-search counting: the predefined terms below are counted
+         by their Latin id (Abacus key "search-<id>" in namespace
+         hana-avishay-7f3k9x), alongside the aggregate "searches-total"
+         and "kw-<id>" content-keyword counters defined with countSearch
+         below. The user's typed text itself is never sent anywhere.
          Current counts can be read at
          https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/search-<id>
          and CHIPS above reordered (top 10 labels) to match, periodically. */
@@ -1628,22 +1633,285 @@
           .trim();
       }
 
-      /* ---------- anonymous popular-search counting ----------
-         A settled search (chip tap, Enter, or a typing pause — the same
-         moments that record a recent search) is matched locally against
-         SEARCH_TERMS. Only matched Latin ids are counted, via Abacus;
-         free text, numeric section codes and unlisted terms never leave
-         the device. A term already counted in the immediately preceding
-         settled search is not counted again, so retyping the same term
-         (or Enter + change + pause firing together) cannot inflate it. */
-      var SEARCH_COUNT_BASE =
-        "https://abacus.jasoncameron.dev/hit/hana-avishay-7f3k9x/search-";
-      SEARCH_TERMS.forEach(function (term) {
-        term.nVariants = term.variants.map(function (v) {
-          return norm(v).split(" ");
+      /* ---------- anonymous aggregate search counting ----------
+         Counting happens once per real search, at a settled moment —
+         chip / recent / template tap, voice final transcript, Enter,
+         opening a result, or a typing pause (all funnel through
+         recordSearch) — never per keystroke. The same query settling
+         again (Enter + change + pause firing together, opening several
+         results) is not recounted; a deliberate repeat (chip tap or a
+         new voice description) a few seconds later is a new search.
+         Typing on after a pause refines the same search: no extra
+         total, only newly appearing terms/keywords are counted.
+         Matching is local, against fixed dictionaries; only Latin
+         counter keys leave the device, via Abacus namespace
+         hana-avishay-7f3k9x. No free text, no whole sentences, no
+         numbers (section/sign codes and plate numbers match nothing),
+         no names, no identifiers and no location are ever sent.
+         Keys (read a count at
+         https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/<key>):
+         - "searches-total": one hit per real search, code searches
+           included.
+         - "search-<id>": the 20 predefined popular terms above
+           (SEARCH_TERMS), consecutive repeats still deduped as before.
+         - "kw-<id>": content keywords matched in the search text
+           (typed or spoken description), at most 4 per search,
+           earliest mentions first.
+         kw ids for reporting the leaders (key = Hebrew label):
+         kw-phone=טלפון נייד, kw-sms=מסרון/הודעות, kw-screen=מסך/צפייה,
+         kw-earphones=אוזניות, kw-seatbelt=חגורת בטיחות,
+         kw-child-seat=ילד/כיסא בטיחות, kw-red-light=רמזור/אור אדום,
+         kw-speed=מהירות, kw-reckless=נהיגה פרועה/קלות ראש,
+         kw-cut-off=חיתוך/קיפוח זכות, kw-right-of-way=זכות קדימה,
+         kw-overtaking=עקיפה, kw-overtaking-right=עקיפה מימין,
+         kw-solid-line=קו הפרדה רצוף, kw-parking=חנייה,
+         kw-red-white=אדום־לבן, kw-red-yellow=אדום־צהוב,
+         kw-blue-white=כחול־לבן/תשלום חנייה,
+         kw-disabled-parking=חניית נכים,
+         kw-double-parking=חנייה כפולה/חסימת רכב, kw-sidewalk=מדרכה,
+         kw-crosswalk=מעבר חציה, kw-pedestrian=הולך רגל, kw-helmet=קסדה,
+         kw-alcohol=שכרות, kw-breathalyzer=ינשוף, kw-drugs=סמים,
+         kw-refusal=סירוב בדיקה, kw-tires=צמיגים, kw-defect=ליקוי/תקינות,
+         kw-lights=אורות/פנסים, kw-high-beam=אור גבוה/סנוור,
+         kw-fog-lights=פנסי ערפל, kw-brake-light=אור בלימה,
+         kw-plate=לוחית רישוי, kw-license=רישיון נהיגה,
+         kw-vehicle-license=רישיון רכב/טסט, kw-expired=פג תוקף,
+         kw-disqualified=פסילה, kw-insurance=ביטוח,
+         kw-new-driver=נהג חדש/מלווה, kw-signaling=איתות,
+         kw-lane-deviation=סטייה מנתיב, kw-turn=פנייה,
+         kw-u-turn=פניית פרסה, kw-stop-sign=תמרור עצור,
+         kw-no-entry=אין כניסה, kw-wrong-way=נגד הכיוון,
+         kw-reverse=נסיעה אחורנית, kw-sudden-braking=בלימת פתע,
+         kw-slow-driving=עיכוב תנועה/נתיב שמאלי,
+         kw-blocking=חסימה/הפרעה לתנועה, kw-junction=צומת,
+         kw-shoulder=שוליים, kw-two-riders=הרכבה/שני רוכבים,
+         kw-public-transport-lane=נת״צ, kw-bike-lane=שביל אופניים,
+         kw-ebike=אופניים חשמליים, kw-scooter=גלגינוע/קורקינט,
+         kw-bicycle=אופניים, kw-motorcycle=אופנוע, kw-truck=רכב כבד/משאית,
+         kw-bus=אוטובוס, kw-taxi=מונית, kw-atv=טרקטורון,
+         kw-tractor=טרקטור/מכונה ניידת, kw-towing=גרירה, kw-cargo=מטען,
+         kw-overweight=משקל/עומס יתר, kw-passengers=נוסעים מעל המותר,
+         kw-paid-ride=הסעה בשכר, kw-tinted-windows=חלונות כהים/ציפוי,
+         kw-noise=רעש/אגזוז, kw-smoke=עשן, kw-leak=נזילה,
+         kw-litter=השלכת חפץ מהרכב, kw-door=דלת, kw-horn=צופר,
+         kw-warning-triangle=משולש אזהרה, kw-vest=אפוד זוהר,
+         kw-mirrors=מראות, kw-railway=מסילת ברזל/מחסום,
+         kw-tachograph=טכוגרף/שעות נהיגה, kw-fatigue=עייפות/הירדמות,
+         kw-hazmat=חומר מסוכן, kw-bus-stop=תחנת אוטובוס,
+         kw-traffic-island=אי תנועה, kw-bridge=גשר, kw-distance=שמירת מרחק,
+         kw-camera=מצלמה, kw-talan=תלת״ן/השבתה/שימוע, kw-sign=תמרור */
+      var COUNT_HIT_BASE =
+        "https://abacus.jasoncameron.dev/hit/hana-avishay-7f3k9x/";
+      var KEYWORD_TERMS = [
+        { id: "phone", label: "טלפון נייד",
+          variants: ["טלפון", "נייד", "סלולרי", "סלולארי", "פלאפון", "דיבורית"] },
+        { id: "sms", label: "מסרון/הודעות",
+          variants: ["מסרון", "סמס", "וואטסאפ", "הודעה", "הודעות"] },
+        { id: "screen", label: "מסך/צפייה",
+          variants: ["מסך", "סרטון", "וידאו", "טלוויזיה", "צפה", "צפתה"] },
+        { id: "earphones", label: "אוזניות",
+          variants: ["אוזניות", "אוזניה"] },
+        { id: "seatbelt", label: "חגורת בטיחות",
+          variants: ["חגורה", "חגורות", "חגורת", "חגר", "חגור"] },
+        { id: "child-seat", label: "ילד/כיסא בטיחות",
+          variants: ["ילד", "ילדים", "ילדה", "תינוק", "פעוט", "כיסא בטיחות", "מושב בטיחות", "בוסטר", "סלקל", "כיסא"] },
+        { id: "red-light", label: "רמזור/אור אדום",
+          variants: ["רמזור", "רמזורים", "אור אדום", "עבר באדום", "באדום", "אדום"] },
+        { id: "speed", label: "מהירות",
+          variants: ["מהירות", "מופרזת", "מהר", "טס", "דוהר", "קמ״ש"] },
+        { id: "reckless", label: "נהיגה פרועה/קלות ראש",
+          variants: ["מטורף", "פרוע", "פרועה", "קלות ראש", "חוסר זהירות", "זיגזג", "השתולל", "משוגע", "מסוכנת", "מסוכן"] },
+        { id: "cut-off", label: "חיתוך/קיפוח זכות",
+          variants: ["חתך", "חתכה", "חותך", "נדחף", "קיפוח", "קיפח"] },
+        { id: "right-of-way", label: "זכות קדימה",
+          variants: ["זכות קדימה", "זכות הקדימה"] },
+        { id: "overtaking", label: "עקיפה",
+          variants: ["עקיפה", "עקף", "עקפה", "עוקף", "עקיפות", "לעקוף"] },
+        { id: "overtaking-right", label: "עקיפה מימין",
+          variants: ["עקף מימין", "עקיפה מימין", "עוקף מימין"] },
+        { id: "solid-line", label: "קו הפרדה רצוף",
+          variants: ["קו הפרדה", "קו לבן", "פס לבן", "רצוף"] },
+        { id: "parking", label: "חנייה",
+          variants: ["חנייה", "חניה", "חנה", "חנתה", "חונה", "החנה", "חניות", "חניית"] },
+        { id: "red-white", label: "אדום־לבן",
+          variants: ["אדום לבן"] },
+        { id: "red-yellow", label: "אדום־צהוב",
+          variants: ["אדום צהוב"] },
+        { id: "blue-white", label: "כחול־לבן/תשלום חנייה",
+          variants: ["כחול לבן", "לא שילם", "בלי לשלם"] },
+        { id: "disabled-parking", label: "חניית נכים",
+          variants: ["חניית נכים", "חנייה לנכים", "חניה לנכים", "תג נכה", "נכה", "נכים"] },
+        { id: "double-parking", label: "חנייה כפולה/חסימת רכב",
+          variants: ["חנייה כפולה", "חנה כפולה", "חסם רכב", "חסימת רכב"] },
+        { id: "sidewalk", label: "מדרכה",
+          variants: ["מדרכה", "מדרכות"] },
+        { id: "crosswalk", label: "מעבר חציה",
+          variants: ["מעבר חציה", "מעבר חצייה", "חציה", "חצייה"] },
+        { id: "pedestrian", label: "הולך רגל",
+          variants: ["הולך רגל", "הולכי רגל", "הולכת רגל"] },
+        { id: "helmet", label: "קסדה",
+          variants: ["קסדה", "קסדות", "קסדת"] },
+        { id: "alcohol", label: "שכרות",
+          variants: ["שכרות", "שיכור", "שיכרות", "שיכורה", "אלכוהול", "שתוי", "שתה", "בירה", "וודקה", "ערק"] },
+        { id: "breathalyzer", label: "ינשוף",
+          variants: ["ינשוף", "נשיפה", "בדיקת נשיפה"] },
+        { id: "drugs", label: "סמים",
+          variants: ["סמים", "מסומם", "מסוממת", "גראס", "חשיש", "קנאביס"] },
+        { id: "refusal", label: "סירוב בדיקה",
+          variants: ["סירב", "סירוב", "מסרב", "מסרבת", "סירבה"] },
+        { id: "tires", label: "צמיגים",
+          variants: ["צמיג", "צמיגים", "פנצ׳ר"] },
+        { id: "defect", label: "ליקוי/תקינות",
+          variants: ["ליקוי", "ליקויים", "תקינות", "לא תקין", "שחוק", "שחוקים", "בלוי", "בלמים", "מגבים", "הגה"] },
+        { id: "lights", label: "אורות/פנסים",
+          variants: ["אורות", "פנס", "פנסים", "תאורה", "שרוף", "כבוי"] },
+        { id: "high-beam", label: "אור גבוה/סנוור",
+          variants: ["מסנוור", "סנוור", "אור גבוה", "אורות גבוהים"] },
+        { id: "fog-lights", label: "פנסי ערפל",
+          variants: ["ערפל"] },
+        { id: "brake-light", label: "אור בלימה",
+          variants: ["אור בלימה", "פנס בלימה", "ברקס"] },
+        { id: "plate", label: "לוחית רישוי",
+          variants: ["לוחית", "לוחיות", "לוחית רישוי", "מספר רישוי", "מלוכלכת", "מוסתרת", "מטושטשת", "טשטוש"] },
+        { id: "license", label: "רישיון נהיגה",
+          variants: ["רישיון", "רשיון", "רישיונות", "רשיונות"] },
+        { id: "vehicle-license", label: "רישיון רכב/טסט",
+          variants: ["רישיון רכב", "רישיון הרכב", "רשיון רכב", "טסט"] },
+        { id: "expired", label: "פג תוקף",
+          variants: ["פג תוקף", "פקע", "תוקף", "פגה"] },
+        { id: "disqualified", label: "פסילה",
+          variants: ["פסילה", "פסול", "שלילה", "שללו", "בזמן פסילה"] },
+        { id: "insurance", label: "ביטוח",
+          variants: ["ביטוח"] },
+        { id: "new-driver", label: "נהג חדש/מלווה",
+          variants: ["נהג חדש", "נהגת חדשה", "מלווה", "תווית"] },
+        { id: "signaling", label: "איתות",
+          variants: ["אותת", "לאותת", "מאותת", "וינקר", "איתות"] },
+        { id: "lane-deviation", label: "סטייה מנתיב",
+          variants: ["סטה", "סטתה", "סטייה", "סטיה", "סוטה", "עבר נתיב"] },
+        { id: "turn", label: "פנייה",
+          variants: ["פנה", "פנתה", "פנייה", "פניה", "פונה", "לפנות"] },
+        { id: "u-turn", label: "פניית פרסה",
+          variants: ["פרסה", "פניית פרסה"] },
+        { id: "stop-sign", label: "תמרור עצור",
+          variants: ["עצור", "תמרור עצור", "לא עצר"] },
+        { id: "no-entry", label: "אין כניסה",
+          variants: ["אין כניסה", "כניסה אסורה"] },
+        { id: "wrong-way", label: "נגד הכיוון",
+          variants: ["נגד הכיוון", "נגד התנועה", "כיוון ההפוך", "נסע הפוך", "חד סטרי"] },
+        { id: "reverse", label: "נסיעה אחורנית",
+          variants: ["אחורנית", "נסע אחורה", "נסיעה אחורה", "נסע לאחור", "רברס", "רוורס"] },
+        { id: "sudden-braking", label: "בלימת פתע",
+          variants: ["בלימת פתע", "בלם בפתאומיות", "עצר בפתאומיות", "בלם"] },
+        { id: "slow-driving", label: "עיכוב תנועה/נתיב שמאלי",
+          variants: ["לאט", "איטי", "מעכב", "עיכוב", "זוחל", "נתיב שמאלי", "בנתיב השמאלי"] },
+        { id: "blocking", label: "חסימה/הפרעה לתנועה",
+          variants: ["חסם", "חוסם", "חסימה", "חסום", "חסם את הצומת"] },
+        { id: "junction", label: "צומת",
+          variants: ["צומת"] },
+        { id: "shoulder", label: "שוליים",
+          variants: ["שוליים", "שול הדרך", "בשוליים", "על השוליים", "נסע בשוליים"] },
+        { id: "two-riders", label: "הרכבה/שני רוכבים",
+          variants: ["שני רוכבים", "הרכיב", "הרכבה", "הרכבת נוסע"] },
+        { id: "public-transport-lane", label: "נת״צ",
+          variants: ["תחבורה ציבורית", "נתיב ציבורי", "נת״צ", "נתיב תחבורה"] },
+        { id: "bike-lane", label: "שביל אופניים",
+          variants: ["שביל אופניים", "נתיב אופניים"] },
+        { id: "ebike", label: "אופניים חשמליים",
+          variants: ["אופניים חשמליים", "אופניים חשמליות", "אופניים חשמלי", "אופניים חשמלית"] },
+        { id: "scooter", label: "גלגינוע/קורקינט",
+          variants: ["גלגינוע", "גלגינועים", "קורקינט", "קורקינט חשמלי"] },
+        { id: "bicycle", label: "אופניים",
+          variants: ["אופניים"] },
+        { id: "motorcycle", label: "אופנוע",
+          variants: ["אופנוע", "אופנועים", "קטנוע"] },
+        { id: "truck", label: "רכב כבד/משאית",
+          variants: ["משאית", "משאיות", "רכב כבד", "סמיטריילר", "מסחרי"] },
+        { id: "bus", label: "אוטובוס",
+          variants: ["אוטובוס", "אוטובוסים"] },
+        { id: "taxi", label: "מונית",
+          variants: ["מונית", "מוניות"] },
+        { id: "atv", label: "טרקטורון",
+          variants: ["טרקטורון", "רכב שטח"] },
+        { id: "tractor", label: "טרקטור/מכונה ניידת",
+          variants: ["טרקטור", "מכונה ניידת", "שופל"] },
+        { id: "towing", label: "גרירה",
+          variants: ["גרר", "גרירה", "גורר", "נגרר", "גרור"] },
+        { id: "cargo", label: "מטען",
+          variants: ["מטען", "מטען חורג", "חורג", "בולט", "לא קשור", "מחוזק", "מאובטח", "נשמט"] },
+        { id: "overweight", label: "משקל/עומס יתר",
+          variants: ["משקל יתר", "משקל", "עומס יתר", "עומס", "העמיס", "עמוס"] },
+        { id: "passengers", label: "נוסעים מעל המותר",
+          variants: ["יותר נוסעים", "נוסעים מעל", "יותר מדי נוסעים", "הסעת נוסעים", "נוסעים"] },
+        { id: "paid-ride", label: "הסעה בשכר",
+          variants: ["בשכר", "הסעה בשכר", "חאפר"] },
+        { id: "tinted-windows", label: "חלונות כהים/ציפוי",
+          variants: ["כהים", "כהה", "מושחר", "מושחרים", "חלונות שחורים", "חלונות כהים", "ציפוי", "שמשה כהה", "וילונות"] },
+        { id: "noise", label: "רעש/אגזוז",
+          variants: ["רועש", "רעש", "רעשים", "אגזוז"] },
+        { id: "smoke", label: "עשן",
+          variants: ["מעשן", "עשן", "עשן שחור"] },
+        { id: "leak", label: "נזילה",
+          variants: ["נזילה", "מטפטף", "דולף", "נזילת שמן", "נזילת דלק"] },
+        { id: "litter", label: "השלכת חפץ מהרכב",
+          variants: ["השליך", "זרק מהרכב", "השלכת"] },
+        { id: "door", label: "דלת",
+          variants: ["דלת", "פתח דלת", "דלת פתוחה"] },
+        { id: "horn", label: "צופר",
+          variants: ["צפר", "צפירה", "צופר", "מצפצף", "צפצף"] },
+        { id: "warning-triangle", label: "משולש אזהרה",
+          variants: ["משולש אזהרה", "משולש"] },
+        { id: "vest", label: "אפוד זוהר",
+          variants: ["אפוד"] },
+        { id: "mirrors", label: "מראות",
+          variants: ["מראה", "מראות", "מראה שבורה"] },
+        { id: "railway", label: "מסילת ברזל/מחסום",
+          variants: ["רכבת", "מחסום", "מסילת ברזל", "מסילה"] },
+        { id: "tachograph", label: "טכוגרף/שעות נהיגה",
+          variants: ["טכוגרף", "דיסקה", "שעות נהיגה"] },
+        { id: "fatigue", label: "עייפות/הירדמות",
+          variants: ["נרדם", "עייף"] },
+        { id: "hazmat", label: "חומר מסוכן",
+          variants: ["חומר מסוכן", "חומ״ס", "מכלית"] },
+        { id: "bus-stop", label: "תחנת אוטובוס",
+          variants: ["תחנת אוטובוס", "תחנה", "תחנת"] },
+        { id: "traffic-island", label: "אי תנועה",
+          variants: ["אי תנועה"] },
+        { id: "bridge", label: "גשר",
+          variants: ["גשר", "על הגשר"] },
+        { id: "distance", label: "שמירת מרחק",
+          variants: ["מרחק", "שמירת מרחק", "לא שמר מרחק", "נצמד", "צמוד"] },
+        { id: "camera", label: "מצלמה",
+          variants: ["מצלמה", "מצלמות"] },
+        { id: "talan", label: "תלת״ן/השבתה/שימוע",
+          variants: ["תלתן", "תלת״ן", "השבתה", "השבתת", "שימוע"] },
+        { id: "sign", label: "תמרור",
+          variants: ["תמרור", "תמרורים"] }
+      ];
+      // A specific keyword replaces its generic neighbour, so one
+      // mention is not counted twice (חניית נכים is not also חנייה,
+      // אדום־לבן is not a red light, אופניים חשמליים not plain אופניים).
+      var KW_EXCLUDES = [
+        ["disabled-parking", "parking"], ["double-parking", "parking"],
+        ["double-parking", "blocking"], ["red-white", "red-light"],
+        ["red-yellow", "red-light"], ["ebike", "bicycle"],
+        ["bike-lane", "bicycle"], ["overtaking-right", "overtaking"],
+        ["vehicle-license", "license"], ["disqualified", "license"],
+        ["bus-stop", "bus"], ["stop-sign", "sign"],
+        ["fog-lights", "lights"], ["high-beam", "lights"],
+        ["brake-light", "lights"], ["hazmat", "reckless"]
+      ];
+      [SEARCH_TERMS, KEYWORD_TERMS].forEach(function (list) {
+        list.forEach(function (term) {
+          term.nVariants = term.variants.map(function (v) {
+            return norm(v).split(" ");
+          });
         });
       });
       var lastCountedIds = {};
+      var lastKwIds = {};
+      var lastCountedQuery = "";
+      var lastCountedAt = 0;
 
       function searchTokenMatches(queryToken, variantToken) {
         if (queryToken === variantToken) return true;
@@ -1657,14 +1925,15 @@
         return false;
       }
 
-      function matchSearchTerms(raw) {
-        var qNorm = norm(raw);
-        if (!qNorm || /^\d+( \d+)*$/.test(qNorm)) return []; // codes: never counted
-        var tokens = qNorm.split(" ");
+      // [{id, pos}] for every dictionary entry matched in tokens,
+      // pos = index of the first matching token; earliest first.
+      function matchTermList(list, tokens) {
         var matched = [];
-        SEARCH_TERMS.forEach(function (term) {
-          var hit = term.nVariants.some(function (variant) {
-            for (var start = 0; start + variant.length <= tokens.length; start++) {
+        list.forEach(function (term, order) {
+          var pos = -1;
+          term.nVariants.forEach(function (variant) {
+            for (var start = 0; start + variant.length <= tokens.length;
+                 start++) {
               var ok = true;
               for (var i = 0; i < variant.length; i++) {
                 if (!searchTokenMatches(tokens[start + i], variant[i])) {
@@ -1672,12 +1941,22 @@
                   break;
                 }
               }
-              if (ok) return true;
+              if (ok && (pos === -1 || start < pos)) pos = start;
             }
-            return false;
           });
-          if (hit) matched.push(term.id);
+          if (pos !== -1) matched.push({ id: term.id, pos: pos, order: order });
         });
+        matched.sort(function (a, b) {
+          return a.pos - b.pos || a.order - b.order;
+        });
+        return matched;
+      }
+
+      function matchSearchTerms(raw) {
+        var qNorm = norm(raw);
+        if (!qNorm || /^\d+( \d+)*$/.test(qNorm)) return []; // codes: no term
+        var matched = matchTermList(SEARCH_TERMS, qNorm.split(" "))
+          .map(function (m) { return m.id; });
         // Disabled parking is its own term, not also plain parking.
         if (matched.indexOf("disabled-parking") !== -1) {
           matched = matched.filter(function (id) { return id !== "parking"; });
@@ -1685,8 +1964,25 @@
         return matched;
       }
 
-      function hitSearchTerm(id) {
-        var url = SEARCH_COUNT_BASE + id; // id only — never the typed text
+      function matchKeywords(raw) {
+        // Numeric tokens (codes, sign numbers, plates, speeds typed as
+        // digits) are dropped before matching: numbers never count.
+        var tokens = norm(raw).split(" ").filter(function (tok) {
+          return tok && !/^\d+$/.test(tok);
+        });
+        if (!tokens.length) return [];
+        var matched = matchTermList(KEYWORD_TERMS, tokens)
+          .map(function (m) { return m.id; });
+        KW_EXCLUDES.forEach(function (pair) {
+          if (matched.indexOf(pair[0]) !== -1) {
+            matched = matched.filter(function (id) { return id !== pair[1]; });
+          }
+        });
+        return matched.slice(0, 4);
+      }
+
+      function hitCounter(key) {
+        var url = COUNT_HIT_BASE + key; // key only — never the typed text
         try {
           if (typeof fetch === "function") {
             fetch(url, {
@@ -1706,14 +2002,44 @@
         }
       }
 
-      function countSearch(raw) {
+      // kind: "explicit" (chip/recent/template tap, voice final),
+      // "enter" (Enter / search key), otherwise a settled moment
+      // (typing pause, change, opening a result).
+      function countSearch(raw, kind) {
+        var qNorm = norm(raw);
+        if (qNorm.length < 2) return;
+        var now = Date.now();
+        if (qNorm === lastCountedQuery) {
+          var gap = now - lastCountedAt;
+          var deliberateRepeat =
+            (kind === "explicit" && gap >= 2500) ||
+            (kind === "enter" && gap >= 30000);
+          if (!deliberateRepeat) return; // same search settling again
+        }
+        var refinement = kind !== "explicit" && lastCountedQuery !== "" &&
+          qNorm !== lastCountedQuery && now - lastCountedAt < 15000 &&
+          (qNorm.indexOf(lastCountedQuery) === 0 ||
+           lastCountedQuery.indexOf(qNorm) === 0);
+        if (!refinement) hitCounter("searches-total");
         var matched = matchSearchTerms(raw);
         var next = {};
         matched.forEach(function (id) {
           next[id] = true;
-          if (!lastCountedIds[id]) hitSearchTerm(id);
+          if (!lastCountedIds[id]) hitCounter("search-" + id);
         });
         lastCountedIds = next;
+        var kwIds = matchKeywords(raw);
+        var nextKw = {};
+        if (refinement) {
+          Object.keys(lastKwIds).forEach(function (id) { nextKw[id] = true; });
+        }
+        kwIds.forEach(function (id) {
+          if (!refinement || !lastKwIds[id]) hitCounter("kw-" + id);
+          nextKw[id] = true;
+        });
+        lastKwIds = nextKw;
+        lastCountedQuery = qNorm;
+        lastCountedAt = now;
       }
 
       /* ---------- תלת״ן / השבתת רכב / שימוע markers ----------
@@ -1899,10 +2225,12 @@
                'stroke-linejoin="round" aria-hidden="true">' +
                '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z"/></svg>';
       }
-      function recordSearch(raw) {
+      function recordSearch(raw, kind) {
         var term = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim().slice(0, 60);
         if (term.length < 2) return;
-        countSearch(term); // anonymous predefined-term counting, see above
+        // Anonymous aggregate counting (total + terms + keywords), see
+        // countSearch; the full text is matched locally, never sent.
+        countSearch(raw, kind);
         var n = norm(term);
         recentSearches = recentSearches.filter(function (t) { return norm(t) !== n; });
         recentSearches.unshift(term);
@@ -1940,7 +2268,7 @@
               setQuery("");
             } else {
               setQuery(term);
-              recordSearch(term);
+              recordSearch(term, "explicit");
             }
             els.q.blur();
           });
@@ -3985,13 +4313,13 @@
       els.q.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter") {
           ev.preventDefault();
-          recordSearch(els.q.value);
+          recordSearch(els.q.value, "enter");
           els.q.blur();
         }
       });
       els.q.addEventListener("search", function () {
         if (els.q.value.trim()) {
-          recordSearch(els.q.value);
+          recordSearch(els.q.value, "enter");
           els.q.blur();
         }
       });
@@ -4072,7 +4400,7 @@
               voiceGotFinal = true;
               voiceSay("");
               setQuery(text);
-              recordSearch(text);
+              recordSearch(text, "explicit");
               els.q.blur();
             } else {
               interim += result[0].transcript;
@@ -4127,7 +4455,7 @@
         if (!chip) return;
         var term = chip.getAttribute("data-recent");
         setQuery(term);
-        recordSearch(term);
+        recordSearch(term, "explicit");
         els.q.blur();
       });
       els.clearRecent.addEventListener("click", function () {
@@ -4415,7 +4743,7 @@
           var code = gotoBtn.getAttribute("data-goto-code");
           state.view = "all";
           setQuery(code);
-          recordSearch(code);
+          recordSearch(code, "explicit");
           els.count.scrollIntoView({ block: "start", behavior: "smooth" });
           return;
         }
