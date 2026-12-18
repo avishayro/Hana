@@ -43,6 +43,10 @@
         --pts-mid-bg: #fdf0d8;
         --pts-none: #3d5a45;
         --pts-none-bg: #e7f0e8;
+        --talan: #5b21b6;
+        --talan-bg: #ede9fe;
+        --talan-solid: #5b21b6;
+        --talan-solid-ink: #ffffff;
         --mark: #ffe08a;
         --shadow: 0 1px 3px rgba(18, 42, 66, .14);
         --radius: 14px;
@@ -67,6 +71,10 @@
           --pts-mid-bg: #3d3016;
           --pts-none: #9fd3ab;
           --pts-none-bg: #1e3325;
+          --talan: #c4b5fd;
+          --talan-bg: #2c1e52;
+          --talan-solid: #6d28d9;
+          --talan-solid-ink: #ffffff;
           --mark: #8a6d1a;
           --shadow: 0 1px 3px rgba(0, 0, 0, .45);
         }
@@ -398,6 +406,29 @@
       .badge.pts-mid { background: var(--pts-mid-bg); color: var(--pts-mid); }
       .badge.pts-high { background: var(--pts-high-bg); color: var(--pts-high); }
       .badge.plain { font-weight: 600; color: var(--ink-2); }
+      /* תלת״ן / השבתת רכב / שימוע marker: solid, first in the badge row,
+         so it is seen before the fine/points. */
+      .badge.talan {
+        background: var(--talan-solid);
+        color: var(--talan-solid-ink);
+        font-weight: 800;
+        padding: 4px 12px;
+      }
+      .badge.talan svg { width: 16px; height: 16px; flex: none; }
+      .talan-box {
+        margin: 0 0 14px;
+        background: var(--talan-bg);
+        border: 1.5px solid var(--talan);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      .talan-heading {
+        display: flex; align-items: center; gap: 8px;
+        margin: 0 0 6px; font-size: 1.12rem; font-weight: 800; color: var(--talan);
+      }
+      .talan-heading svg { width: 21px; height: 21px; flex: none; }
+      .talan-box ul { margin: 0; padding-inline-start: 20px; }
+      .talan-box li { margin: 2px 0; line-height: 1.5; overflow-wrap: anywhere; }
       .chev {
         position: absolute;
         inset-inline-end: 23px;
@@ -1633,6 +1664,90 @@
         lastCountedIds = next;
       }
 
+      /* ---------- תלת״ן / השבתת רכב / שימוע markers ----------
+         Relevance is derived from the booklet notes (DATA.n): a section is
+         marked when its enforcement notes mention תלת״ן/תלתן, השבתה or
+         שימוע, and the detail box quotes the note segment around the
+         mention so the condition (alcohol range, weight excess, speed
+         excess, commercial vehicle only…) is visible at once. Sections
+         whose title is about driving despite an אי־שימוש (immobilization)
+         notice are marked as השבתה too. "תלת אופנוע" / "תלת גלגלי" are
+         vehicle types, not תלת״ן, and never match. */
+      var TALAN_PATTERNS = [
+        { id: "talan", label: "תלת״ן", re: /תלת["״']?ן|תלתן/ },
+        { id: "hashbata", label: "השבתת רכב", re: /השבת/ },
+        { id: "shimua", label: "שימוע לנהג", re: /שימוע/ }
+      ];
+      // 7298 (זיוף רשיון נהיגה): its note ends with the next booklet
+      // heading "נהיגה בזמן פסילה או השבתה" — not about this section.
+      var TALAN_EXCLUDE = { "7298|3|59": true };
+      function talanContext(segment) {
+        var text = segment.replace(/\s+/g, " ").trim();
+        var idx = -1;
+        TALAN_PATTERNS.forEach(function (p) {
+          var m = p.re.exec(text);
+          if (m && (idx === -1 || m.index < idx)) idx = m.index;
+        });
+        if (idx === -1) return text;
+        var start = Math.max(0, idx - 90);
+        var end = Math.min(text.length, idx + 140);
+        return (start > 0 ? "…" : "") + text.slice(start, end).trim() +
+               (end < text.length ? "…" : "");
+      }
+      function talanInfo(rec) {
+        if (TALAN_EXCLUDE[rec.favKey]) return null;
+        var found = {};
+        var contexts = [];
+        String(rec.notes || "").split("*").forEach(function (segment) {
+          var hit = false;
+          TALAN_PATTERNS.forEach(function (p) {
+            if (p.re.test(segment)) { found[p.id] = true; hit = true; }
+          });
+          if (hit && contexts.length < 3) {
+            var ctx = talanContext(segment);
+            if (ctx && contexts.indexOf(ctx) === -1) contexts.push(ctx);
+          }
+        });
+        // Driving despite an immobilization (אי שימוש) notice: the title
+        // itself is the relevance, even when the note does not say השבתה.
+        if (/אי שימוש|נאסר לשימוש|לאסור את השימוש/.test(rec.title) &&
+            !/ללא מתן/.test(rec.title)) {
+          found.hashbata = true;
+          if (!contexts.length) contexts.push(rec.section + " — " + rec.title);
+        }
+        var labels = TALAN_PATTERNS
+          .filter(function (p) { return found[p.id]; })
+          .map(function (p) { return p.label; });
+        if (!labels.length) return null;
+        return { labels: labels, found: found, contexts: contexts };
+      }
+      function talanIconSvg() {
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+               'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+               '<path d="M12 3.5 2.8 20h18.4z"/><path d="M12 10v4.5"/><path d="M12 17.3h.01"/></svg>';
+      }
+      function talanBadgeHtml(rec) {
+        if (!rec.talan) return "";
+        return '<span class="badge talan" title="סעיף רלוונטי ל' +
+               esc(rec.talan.labels.join(" / ")) +
+               ' — פרטי התנאים מופיעים בפתיחת הסעיף">' + talanIconSvg() +
+               esc(rec.talan.labels.join(" + ")) + "</span>";
+      }
+      function talanBoxHtml(rec) {
+        if (!rec.talan) return "";
+        var html = '<section class="talan-box" aria-label="סעיף רלוונטי ל' +
+                   esc(rec.talan.labels.join(" / ")) + '">';
+        html += '<h3 class="talan-heading">' + talanIconSvg() +
+                esc(rec.talan.labels.join(" + ")) + "</h3>";
+        if (rec.talan.contexts.length) {
+          html += "<ul>" + rec.talan.contexts.map(function (ctx) {
+            return "<li>" + esc(ctx) + "</li>";
+          }).join("") + "</ul>";
+        }
+        html += "</section>";
+        return html;
+      }
+
       /* ---------- prepare records ---------- */
       var records = DATA.map(function (r, idx) {
         var chapter = CHAPTERS[r.ch];
@@ -1659,8 +1774,18 @@
         rec.nChk = rec.code === CHECKLIST_6055.code
           ? norm("צ׳ק ליסט סייר בוחן בדיקת תקינות רכב הורדה למשרד הרישוי אי שימוש")
           : "";
+        rec.talan = talanInfo(rec);
+        // Marked sections are findable by the procedure names too; a
+        // תלת״ן section answers to השבתה/שימוע as well, since the
+        // procedure is the vehicle immobilization / driver hearing.
+        rec.nTalan = rec.talan
+          ? norm((rec.talan.found.talan ? "תלתן תלת״ן השבתה השבתת רכב שימוע שימוע לנהג " : "") +
+                 (rec.talan.found.hashbata ? "השבתה השבתת רכב " : "") +
+                 (rec.talan.found.shimua ? "שימוע שימוע לנהג" : ""))
+          : "";
         rec.hay = [rec.code, rec.nTitle, rec.nSection, rec.nChapter, rec.nLaw,
-                   rec.nIndictment, rec.nNotes, norm(rec.fine), rec.nSigns, rec.nTpl, rec.nChk].join(" ");
+                   rec.nIndictment, rec.nNotes, norm(rec.fine), rec.nSigns, rec.nTpl, rec.nChk,
+                   rec.nTalan].join(" ");
         return rec;
       });
 
@@ -1854,6 +1979,7 @@
         }
         html += '<span class="card-title">' + highlight(rec.title, tokens) + "</span></span>";
         html += '<span class="badges">';
+        html += talanBadgeHtml(rec);
         html += '<span class="badge ' + (isCourt ? "court" : "fine") + '">' + esc(fineLabel(rec.fine)) + "</span>";
         html += '<span class="badge ' + pointsClass(rec.points) + '">' + esc(pointsLabel(rec.points)) + "</span>";
         if (rec.templates.length) {
@@ -1877,7 +2003,7 @@
       }
 
       function bodyHtml(rec) {
-        var html = "";
+        var html = talanBoxHtml(rec);
         if (rec.signs.length) {
           html += '<p class="detail-label">' +
                   (rec.signs.length === 1 ? "התמרור הקשור לסעיף" : "התמרורים הקשורים לסעיף") + "</p>";
