@@ -2933,8 +2933,12 @@
          (zoomToXY + setMapMarker). While the token is empty — or if the
          script/map fails to load — the "פתיחה ב-GovMap" button is shown
          instead, opening the portal at the same position
-         (?z=<level>&c=<ITM x>,<ITM y>&mk=1, per the URL-functions docs). */
+         (?z=<level>&c=<ITM x>,<ITM y>&mk=1, per the URL-functions docs).
+         Layers switched on in both: אבני ק״מ (173), אבני ק״מ כביש 6
+         (200709) and נתיבי איילון (200708) — via &lay= in the link and
+         layers/visibleLayers in the embedded map. */
       var GOVMAP_LEVEL = 8;
+      var GOVMAP_LAYERS = [173, 200709, 200708];
       var govmapState = { script: "idle", created: false, loaded: false,
                           failed: false, itm: null };
 
@@ -3038,6 +3042,8 @@
             isEmbeddedToggle: true,
             bgButton: true,
             layersMode: 4,
+            layers: GOVMAP_LAYERS,
+            visibleLayers: GOVMAP_LAYERS,
             zoomButtons: true,
             onLoad: function () {
               govmapState.loaded = true;
@@ -3117,7 +3123,7 @@
         govmapState.itm = itm;
         locEls.govmapLink.href = "https://www.govmap.gov.il/?z=" +
           GOVMAP_LEVEL + "&c=" + Math.round(itm.x) + "," +
-          Math.round(itm.y) + "&mk=1";
+          Math.round(itm.y) + "&mk=1&lay=" + GOVMAP_LAYERS.join(",");
         if (!GOVMAP_TOKEN) { govmapFallback(null); return; }
         if (govmapState.loaded) {
           locEls.govmapWrap.hidden = false;
