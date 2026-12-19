@@ -1390,13 +1390,46 @@
         }
         if (acceptedToday) return;
 
-        backdrop.hidden = false;
-        document.body.classList.add("disclaimer-open");
-        if (page) {
-          page.inert = true;
-          page.setAttribute("aria-hidden", "true");
+        function showDisclaimer() {
+          backdrop.hidden = false;
+          document.body.classList.add("disclaimer-open");
+          if (page) {
+            page.inert = true;
+            page.setAttribute("aria-hidden", "true");
+          }
+          acceptButton.focus({ preventScroll: true });
         }
-        acceptButton.focus({ preventScroll: true });
+        function hideDisclaimer() {
+          backdrop.hidden = true;
+          document.body.classList.remove("disclaimer-open");
+          if (page) {
+            page.inert = false;
+            page.removeAttribute("aria-hidden");
+          }
+        }
+        // The main script's history manager calls these on popstate:
+        // Android back dismisses the dialog for this visit only (the
+        // acceptance is not recorded), forward brings it back.
+        window.__hanaDisclaimerShow = function () {
+          var accepted = false;
+          try { accepted = localStorage.getItem(STORE_KEY) === today; }
+          catch (e) { accepted = false; }
+          if (accepted) { hideDisclaimer(); return; }
+          showDisclaimer();
+        };
+        window.__hanaDisclaimerHide = hideDisclaimer;
+
+        // One history entry for the dialog, so the Android back button
+        // closes it instead of leaving the app. On a reload while the
+        // dialog entry is already current, do not stack another one.
+        try {
+          if (!(history.state && history.state.disclaimer)) {
+            history.pushState({ hanaNav: 1, depth: 1, disclaimer: 1,
+              snap: { v: "all", q: "", ok: null, ot: null, lo: 0,
+                      cf: 0, cq: "", cv: "private" } }, "");
+          }
+        } catch (e) { /* history unavailable: dialog still works */ }
+        showDisclaimer();
 
         document.addEventListener("keydown", function (ev) {
           if (!backdrop.hidden && ev.key === "Tab") {
@@ -1409,13 +1442,13 @@
           try {
             localStorage.setItem(STORE_KEY, today);
           } catch (e) { /* storage unavailable: close for this visit only */ }
-          backdrop.hidden = true;
-          document.body.classList.remove("disclaimer-open");
-          if (page) {
-            page.inert = false;
-            page.removeAttribute("aria-hidden");
-          }
+          hideDisclaimer();
           acceptButton.blur();
+          // Pop the dialog's history entry silently, so the next back
+          // press is not spent returning to an already-closed dialog.
+          if (window.__hanaNavCloseDisclaimer) {
+            window.__hanaNavCloseDisclaimer();
+          }
         });
       })();
     </script>
@@ -1616,6 +1649,186 @@
       // is shown even while text is still sitting in the search box.
       var state = { query: "", shown: PAGE_SIZE, openKey: null, view: "all", openTpl: null, locationOpen: false };
       var current = [];
+
+      /* ---------- Android back button / browser history ----------
+         Every step inside the app (a non-main tab, an active search,
+         an open section or template, the 6055 checklist summary or
+         its defect search, the disclaimer dialog) gets one history
+         entry holding a snapshot of the navigation state. Back
+         (popstate) restores the previous snapshot, so it closes the
+         topmost step first and only leaves the app from the base
+         state (all-sections tab, no search, nothing open).
+         Closing a step by tapping (toggling a section shut, clearing
+         the search, returning to the main tab) pops its history entry
+         silently instead of pushing a new one, so back never reopens
+         something the user already closed. Refining a step in place
+         (typing more of a search, opening a different section)
+         replaces the current entry rather than stacking entries. */
+      function navSnap() {
+        var chkOpen = !!state.openKey && /:6055$/.test(state.openKey);
+        return {
+          v: state.view, q: state.query, ok: state.openKey,
+          ot: state.openTpl,
+          lo: state.view === "location" && state.locationOpen ? 1 : 0,
+          cf: chkOpen && chkState.finished ? 1 : 0,
+          cq: chkOpen ? chkState.query : "",
+          cv: chkState.vehicle
+        };
+      }
+      function navSnapEq(a, b) {
+        return a && b && a.v === b.v && a.q === b.q && a.ok === b.ok &&
+               a.ot === b.ot && a.lo === b.lo && a.cf === b.cf &&
+               a.cq === b.cq && a.cv === b.cv;
+      }
+      var navBaseSnap = navSnap();
+      var navStack = [navBaseSnap];
+      var navDepth = 0;
+      var navEnabled = true;
+      var navSuppressDepth = null; // manual close: entry already applied
+
+      function navApplySnap(snap) {
+        state.view = snap.v;
+        state.query = snap.q;
+        state.openKey = snap.ok;
+        state.openTpl = snap.ot;
+        state.locationOpen = !!snap.lo;
+        state.shown = PAGE_SIZE;
+        els.q.value = snap.q;
+        chkState.vehicle = snap.cv || chkState.vehicle;
+        if (snap.ok && /:6055$/.test(snap.ok)) {
+          chkState.finished = !!snap.cf;
+          chkState.query = snap.cq || "";
+        }
+      }
+      function navRestore(snap, disclaimer) {
+        navApplySnap(snap);
+        render();
+        if (disclaimer) {
+          if (window.__hanaDisclaimerShow) window.__hanaDisclaimerShow();
+        } else if (window.__hanaDisclaimerHide) {
+          window.__hanaDisclaimerHide();
+        }
+        if (!snap.q && document.activeElement === els.q) els.q.blur();
+        if (snap.ok) {
+          var card = els.results.querySelector(
+            '[data-key="' + snap.ok + '"]');
+          if (card) card.scrollIntoView({ block: "nearest" });
+        }
+      }
+      function navWriteEntry(push) {
+        var entry = { hanaNav: 1, depth: navDepth, snap: navStack[navDepth] };
+        if (push) history.pushState(entry, "");
+        else history.replaceState(entry, "");
+      }
+      // Called after a navigation change, with the snapshot from
+      // before it. Decides push / replace / silent pop (see above).
+      function navAfter(prev) {
+        if (!navEnabled || !prev) return;
+        var next = navSnap();
+        if (navSnapEq(next, prev)) return;
+        try {
+          // Landed back on an earlier state (section toggled shut,
+          // search cleared, main tab tapped): pop to that entry.
+          // The UI already shows it, so the popstate is suppressed.
+          for (var i = navDepth - 1; i >= 0; i--) {
+            if (navSnapEq(next, navStack[i])) {
+              navSuppressDepth = i;
+              history.go(i - navDepth);
+              return;
+            }
+          }
+          var diff = [];
+          ["v", "q", "ok", "ot", "lo", "cf", "cq", "cv"].forEach(
+            function (k) { if (prev[k] !== next[k]) diff.push(k); });
+          function only(keys) {
+            return diff.every(function (k) { return keys.indexOf(k) !== -1; });
+          }
+          // Refinements of the current step replace its entry:
+          // editing a non-empty search, or switching which section /
+          // template is open.
+          var refine =
+            (only(["q", "ok", "lo"]) && prev.q !== next.q &&
+             prev.q && next.q) ||
+            (only(["cq"]) && prev.cq && next.cq) ||
+            (only(["ok"]) && prev.ok && next.ok) ||
+            (only(["ot"]) && prev.ot && next.ot);
+          if (refine) {
+            navStack[navDepth] = next;
+            navWriteEntry(false);
+            return;
+          }
+          navStack.length = navDepth + 1; // drop any forward entries
+          navStack.push(next);
+          navDepth++;
+          navWriteEntry(true);
+        } catch (e) {
+          navEnabled = false; // history unavailable: app works as before
+        }
+      }
+      window.__hanaNavCloseDisclaimer = function () {
+        if (!navEnabled || navDepth !== 1) return;
+        try {
+          if (history.state && history.state.disclaimer) {
+            navSuppressDepth = 0;
+            history.back();
+          }
+        } catch (e) { navEnabled = false; }
+      };
+      window.addEventListener("popstate", function (ev) {
+        if (!navEnabled) return;
+        var st = ev.state;
+        if (!st || !st.hanaNav || typeof st.depth !== "number") {
+          // The entry below the app's steps (the original page entry,
+          // e.g. under the disclaimer): back to the base state. At
+          // depth 0 this is leaving the app; nothing to restore.
+          if (navSuppressDepth === 0) {
+            navSuppressDepth = null;
+            navDepth = 0;
+            return;
+          }
+          if (navDepth > 0) {
+            navDepth = 0;
+            navRestore(navBaseSnap, false);
+          }
+          return;
+        }
+        if (navSuppressDepth === st.depth) {
+          // A manual close already applied this state; just sync depth.
+          navSuppressDepth = null;
+          navDepth = st.depth;
+          return;
+        }
+        navSuppressDepth = null;
+        navDepth = st.depth;
+        navStack[navDepth] = st.snap;
+        navRestore(st.snap, !!st.disclaimer);
+      });
+      try {
+        var navInitState = history.state;
+        if (navInitState && navInitState.hanaNav && navInitState.snap &&
+            typeof navInitState.depth === "number") {
+          // Reload (or bfcache restore) on a step entry: reopen that
+          // step instead of showing the base state above it.
+          navDepth = navInitState.depth;
+          navStack = [];
+          for (var ni = 0; ni < navDepth; ni++) navStack.push(navBaseSnap);
+          navStack[navDepth] = navInitState.snap;
+          navApplySnap(navInitState.snap);
+        } else {
+          var navMerged = {};
+          if (navInitState && typeof navInitState === "object") {
+            Object.keys(navInitState).forEach(function (k) {
+              navMerged[k] = navInitState[k];
+            });
+          }
+          navMerged.hanaNav = 1;
+          navMerged.depth = 0;
+          navMerged.snap = navBaseSnap;
+          history.replaceState(navMerged, "");
+        }
+      } catch (e) {
+        navEnabled = false;
+      }
 
       /* ---------- favorites + recent searches (saved on this device) ---------- */
       var FAV_STORE = "hana:favorites:v1";
@@ -4665,7 +4878,8 @@
       }
 
       /* ---------- interactions ---------- */
-      function setQuery(v) {
+      function setQuery(v, prevSnap) {
+        var prev = prevSnap || navSnap();
         voiceSay(""); // a new search supersedes any voice status message
         state.query = v;
         els.q.value = v;
@@ -4673,8 +4887,10 @@
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
+        navAfter(prev);
       }
       function setView(v) {
+        var prev = navSnap();
         state.view = v;
         // Switching to the location tab is an explicit request to see
         // it now, even if the search box still holds text.
@@ -4682,8 +4898,10 @@
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
+        navAfter(prev);
       }
       function clearAll() {
+        var prev = navSnap();
         // Clears the query; the tab underneath stays as the user left it,
         // so clearing a search returns to that tab.
         if (recentTimer) { clearTimeout(recentTimer); recentTimer = null; }
@@ -4692,10 +4910,12 @@
         state.shown = PAGE_SIZE; state.openKey = null;
         els.q.value = "";
         render();
+        navAfter(prev);
         els.q.focus();
       }
 
       els.q.addEventListener("input", function () {
+        var prev = navSnap();
         voiceSay("");
         state.query = els.q.value;
         // Typing again means searching again: results replace the
@@ -4704,6 +4924,7 @@
         state.shown = PAGE_SIZE;
         state.openKey = null;
         render();
+        navAfter(prev);
         if (recentTimer) clearTimeout(recentTimer);
         if (els.q.value.trim().length >= 2) {
           recentTimer = setTimeout(function () { recordSearch(els.q.value); }, 1400);
@@ -4960,11 +5181,13 @@
                 var c = chkVoiceMatchCount(chkVoiceQuery(alt));
                 if (c > bestCount) { bestCount = c; best = alt; }
               });
+              var chkVoicePrev = navSnap();
               chkState.query = chkVoiceQuery(best);
               if (elsNow.field) elsNow.field.value = chkState.query;
               if (elsNow.section) chkApplyFilter(elsNow.section);
               chkCancelRecent();
               chkRecordRecent(chkState.query, elsNow.section);
+              navAfter(chkVoicePrev);
             } else {
               chkState.freeDraft = (baseDraft ? baseDraft + " " : "") +
                 alternatives[0];
@@ -5045,6 +5268,7 @@
       els.clearAll.addEventListener("click", clearAll);
 
       els.results.addEventListener("click", function (ev) {
+        var navPrev = navSnap();
         var chkVoiceBtn = ev.target.closest("[data-chk-voice]");
         if (chkVoiceBtn) {
           chkVoiceStart(chkVoiceBtn.getAttribute("data-chk-voice"));
@@ -5061,6 +5285,7 @@
             var summaryHeading = finishSection.querySelector("[data-chk-summary-heading]");
             if (summaryHeading) summaryHeading.focus({ preventScroll: true });
           }
+          navAfter(navPrev);
           return;
         }
         var backBtn = ev.target.closest("[data-chk-back]");
@@ -5073,6 +5298,7 @@
             var backHeading = backSection.querySelector("[data-chk-heading]");
             if (backHeading) backHeading.focus({ preventScroll: true });
           }
+          navAfter(navPrev);
           return;
         }
         var newBtn = ev.target.closest("[data-chk-new]");
@@ -5093,6 +5319,7 @@
             var newHeading = newSection.querySelector("[data-chk-heading]");
             if (newHeading) newHeading.focus({ preventScroll: true });
           }
+          navAfter(navPrev);
           return;
         }
         var vehBtn = ev.target.closest("[data-chk-vehicle]");
@@ -5106,6 +5333,7 @@
               '[data-chk-vehicle="' + chkState.vehicle + '"]');
             if (againVeh) againVeh.focus();
           }
+          navAfter(navPrev);
           return;
         }
         var resetBtn = ev.target.closest("[data-chk-reset]");
@@ -5146,6 +5374,7 @@
             chkApplyFilter(clearSection);
             if (clearInput) clearInput.focus();
           }
+          navAfter(navPrev);
           return;
         }
         var chkRecentBtn = ev.target.closest("[data-chk-recent]");
@@ -5159,6 +5388,7 @@
             chkApplyFilter(recentSection);
           }
           chkRecordRecent(chkState.query, recentSection);
+          navAfter(navPrev);
           return;
         }
         var chkClearRecentBtn = ev.target.closest("[data-chk-clear-recent]");
@@ -5184,6 +5414,7 @@
           }
           chkCancelRecent();
           if (chkState.query) chkRecordRecent(kw, kwSection);
+          navAfter(navPrev);
           return;
         }
         var freeFromSearchBtn = ev.target.closest("[data-chk-free-from-search]");
@@ -5204,6 +5435,7 @@
               ffsText.focus({ preventScroll: true });
             }
           }
+          navAfter(navPrev);
           return;
         }
         var freeSevBtn = ev.target.closest("[data-chk-free-sev]");
@@ -5311,6 +5543,7 @@
           }
         }
         render();
+        navAfter(navPrev);
         if (state.openKey) {
           var card = els.results.querySelector('[data-key="' + key + '"]');
           if (card) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -5329,9 +5562,11 @@
         }
         var input = ev.target.closest ? ev.target.closest("[data-chk-search]") : null;
         if (!input) return;
+        var chkPrev = navSnap();
         chkState.query = input.value;
         var section = input.closest(".chk-section");
         if (section) chkApplyFilter(section);
+        navAfter(chkPrev);
         if (chkState.query.trim().length >= 2) chkScheduleRecent();
         else chkCancelRecent();
       });
@@ -5344,11 +5579,13 @@
           chkRecordRecent(input.value, input.closest(".chk-section"));
           input.blur(); // close the mobile keyboard once the defect is found
         } else if (ev.key === "Escape" && input.value) {
+          var chkEscPrev = navSnap();
           chkCancelRecent();
           chkState.query = "";
           input.value = "";
           var section = input.closest(".chk-section");
           if (section) chkApplyFilter(section);
+          navAfter(chkEscPrev);
         }
       });
 
@@ -5386,8 +5623,9 @@
         var gotoBtn = ev.target.closest("[data-goto-code]");
         if (gotoBtn) {
           var code = gotoBtn.getAttribute("data-goto-code");
+          var gotoPrev = navSnap();
           state.view = "all";
-          setQuery(code);
+          setQuery(code, gotoPrev);
           recordSearch(code, "explicit");
           els.count.scrollIntoView({ block: "start", behavior: "smooth" });
           return;
@@ -5395,8 +5633,10 @@
         var head = ev.target.closest("[data-tpl-toggle]");
         if (!head) return;
         var id = head.getAttribute("data-tpl-toggle");
+        var tplPrev = navSnap();
         state.openTpl = state.openTpl === id ? null : id;
         renderTemplates();
+        navAfter(tplPrev);
         if (state.openTpl) {
           var card = els.templatesList.querySelector('[data-tpl-card="' + id + '"]');
           if (card) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
