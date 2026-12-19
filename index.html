@@ -1351,10 +1351,12 @@
             המשטרתיים העדכניים ולאמת מולם את הסעיף, נוסח האישום, הקנס והנקודות.
           </p>
           <p>
-            מתבצעת ספירה אנונימית ומצטברת של מספר החיפושים ושל מילות
+            מתבצעת ספירה אנונימית ומצטברת של מספר החיפושים, של מילות
             מפתח נפוצות מתוכן החיפוש, מתוך מילון מוגדר מראש (למשל
-            ״טלפון״, ״חנייה״ או ״רמזור״), לצורך שיפור הממשק. לא נשלחים
-            משפטי חיפוש שלמים, מספרים, שמות או פרטים מזהים. בנוסף, כדי
+            ״טלפון״, ״חנייה״ או ״רמזור״), של מספר הלחיצות על
+            ״סיום בדיקה״ בצ׳ק־ליסט 6055 ושל מספר שליפות המיקום
+            בלשונית המיקום, לצורך שיפור הממשק. לא נשלחים
+            משפטי חיפוש שלמים, מספרים, שמות, פרטים מזהים או המיקום עצמו. בנוסף, כדי
             לשפר את החיפוש לפי תיאור, נלמדים
             באופן אנונימי קשרים בין תיאורי עבירה לסעיף שנבחר ובין חיפושי
             ליקוי בצ׳ק־ליסט 6055 לליקוי שסומן: נשלח רק
@@ -1916,6 +1918,11 @@
          https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/<key>):
          - "searches-total": one hit per real search, code searches
            included.
+         - "chk6055-finish": one hit per tap on "סיום בדיקה" in the
+           6055 checklist. Nothing about the check itself is sent.
+         - "location-searches": one hit per location retrieval in
+           the location tab (button tap or tab entry that triggers
+           one). The location itself is never sent.
          - "search-<id>": the 20 predefined popular terms above
            (SEARCH_TERMS), consecutive repeats still deduped as before.
          - "kw-<id>": content keywords matched in the search text
@@ -5276,6 +5283,7 @@
         }
         var finishBtn = ev.target.closest("[data-chk-finish]");
         if (finishBtn) {
+          hitCounter("chk6055-finish"); // anonymous tally, key only
           chkCommitFree(); // a typed-but-not-added defect still counts
           chkState.finished = true;
           var finishSection = finishBtn.closest(".chk-section");
@@ -6150,6 +6158,7 @@
           return;
         }
         var seq = ++locState.seq;
+        hitCounter("location-searches"); // anonymous tally, key only — never the location
         locSetBusy(true, "מאתר מיקום…");
         navigator.geolocation.getCurrentPosition(function (pos) {
           if (seq !== locState.seq) return;
