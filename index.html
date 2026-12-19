@@ -47,6 +47,11 @@
         --talan-bg: #ede9fe;
         --talan-solid: #5b21b6;
         --talan-solid-ink: #ffffff;
+        --camera: #9a3412;
+        --camera-bg: #fff1e6;
+        --camera-line: #f0b27a;
+        --camera-solid: #c2410c;
+        --camera-solid-ink: #ffffff;
         --mark: #ffe08a;
         --shadow: 0 1px 3px rgba(18, 42, 66, .14);
         --radius: 14px;
@@ -75,6 +80,11 @@
           --talan-bg: #2c1e52;
           --talan-solid: #6d28d9;
           --talan-solid-ink: #ffffff;
+          --camera: #ffb27a;
+          --camera-bg: #3a2312;
+          --camera-line: #8a4b1f;
+          --camera-solid: #c2410c;
+          --camera-solid-ink: #ffffff;
           --mark: #8a6d1a;
           --shadow: 0 1px 3px rgba(0, 0, 0, .45);
         }
@@ -538,6 +548,27 @@
       .talan-heading svg { width: 21px; height: 21px; flex: none; }
       .talan-box ul { margin: 0; padding-inline-start: 20px; }
       .talan-box li { margin: 2px 0; line-height: 1.5; overflow-wrap: anywhere; }
+      /* Camera-enforced marker: solid orange badge in the badge row and
+         a light-orange strip inside the opened section. The card frame
+         itself stays exactly like every other card. */
+      .badge.camera {
+        background: var(--camera-solid);
+        color: var(--camera-solid-ink);
+        font-weight: 800;
+        padding: 4px 12px;
+      }
+      .camera-box {
+        margin: 0 0 14px;
+        background: var(--camera-bg);
+        border: 1.5px solid var(--camera-line);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      .camera-heading {
+        display: flex; align-items: center; gap: 8px;
+        margin: 0 0 4px; font-size: 1.12rem; font-weight: 800; color: var(--camera);
+      }
+      .camera-box p { margin: 0; line-height: 1.5; }
       .chev {
         position: absolute;
         inset-inline-end: 23px;
@@ -2564,6 +2595,43 @@
         return html;
       }
 
+      /* ---------- camera-enforced markers (אכיפה באמצעות מצלמה) ----------
+         A section is marked when the booklet puts it in the camera
+         chapter/section (פרק י׳ – אכיפה באמצעות מצלמה, e.g. 7246,
+         7423, 7259) or when its own title/enforcement notes mention
+         camera / electronic enforcement. The heading that opens the
+         camera chapter ("להלן סמלי הסעיף לאכיפה באמצעות מצלמה…")
+         spills into the tail of the previous section's notes (6405)
+         in the booklet text; that spillover is stripped before both
+         marking and search indexing, so 6405 is never marked and a
+         "מצלמה" search returns only the marked sections. */
+      var CAMERA_EXCLUDE = { "6405|8|93": true };
+      function cameraNotesText(notes) {
+        return String(notes || "")
+          .replace(/להלן סמלי הסעיף לאכיפה באמצעות מצלמה[\s\S]*$/, "");
+      }
+      function isCameraEnforced(rec) {
+        if (CAMERA_EXCLUDE[rec.favKey]) return false;
+        if (/אכיפה באמצעות מצלמה/.test(rec.section) ||
+            /אכיפה באמצעות מצלמה/.test(rec.chapter)) return true;
+        return /מצלמ|אכיפה אלקטרונית/
+          .test(rec.title + " " + cameraNotesText(rec.notes));
+      }
+      function cameraBadgeHtml(rec) {
+        if (!rec.camera) return "";
+        return '<span class="badge camera" title="סעיף הנאכף באמצעות מצלמות — ' +
+               'לפי חוברת החנ״א, אכיפה באמצעות מצלמה">' +
+               '<span aria-hidden="true">📷</span> נאכף במצלמות</span>';
+      }
+      function cameraBoxHtml(rec) {
+        if (!rec.camera) return "";
+        return '<section class="camera-box" aria-label="נאכף במצלמות">' +
+               '<h3 class="camera-heading"><span aria-hidden="true">📷</span> ' +
+               "נאכף במצלמות</h3>" +
+               "<p>לפי חוברת החנ״א, סעיף זה נכלל באכיפה באמצעות מצלמה " +
+               "(עמ׳ " + rec.page + " בחוברת).</p></section>";
+      }
+
       /* ---------- prepare records ---------- */
       var records = DATA.map(function (r, idx) {
         var chapter = CHAPTERS[r.ch];
@@ -2582,7 +2650,10 @@
         rec.nChapter = norm(rec.chapter);
         rec.nLaw = norm(rec.law);
         rec.nIndictment = norm(rec.indictment);
-        rec.nNotes = norm(rec.notes);
+        // Search indexing uses the notes without the camera-chapter
+        // heading spillover (see cameraNotesText), so the previous
+        // section does not answer to a "מצלמה" search.
+        rec.nNotes = norm(cameraNotesText(rec.notes));
         rec.nSigns = rec.signs.map(function (n) { return "תמרור " + n + " " + n; }).join(" ");
         rec.nTpl = rec.templates.length
           ? norm("פורמט נסיבות " + rec.templates.map(function (id) { return TPL_BY_ID[id].title; }).join(" "))
@@ -2599,9 +2670,15 @@
                  (rec.talan.found.hashbata ? "השבתה השבתת רכב " : "") +
                  (rec.talan.found.shimua ? "שימוע שימוע לנהג" : ""))
           : "";
+        rec.camera = isCameraEnforced(rec);
+        // Marked sections answer to מצלמה / מצלמות / אכיפה אלקטרונית
+        // searches, in singular and plural alike.
+        rec.nCamera = rec.camera
+          ? norm("מצלמה מצלמות נאכף במצלמות אכיפה באמצעות מצלמה אכיפה אלקטרונית")
+          : "";
         rec.hay = [rec.code, rec.nTitle, rec.nSection, rec.nChapter, rec.nLaw,
                    rec.nIndictment, rec.nNotes, norm(rec.fine), rec.nSigns, rec.nTpl, rec.nChk,
-                   rec.nTalan].join(" ");
+                   rec.nTalan, rec.nCamera].join(" ");
         return rec;
       });
 
@@ -2742,6 +2819,7 @@
           if (rec.nChapter.indexOf(qNorm) !== -1) s += 250;
           if (rec.nSigns.indexOf(qNorm) !== -1) s += 9000;
           if (rec.nTpl && rec.nTpl.indexOf(qNorm) !== -1) s += 800;
+          if (rec.nCamera && rec.nCamera.indexOf(qNorm) !== -1) s += 700;
         }
         tokens.forEach(function (tok) {
           if (rec.signs.indexOf(tok) !== -1) s += 15000;
@@ -2754,6 +2832,7 @@
           if (rec.nIndictment.indexOf(tok) !== -1) s += 55;
           if (rec.nNotes.indexOf(tok) !== -1) s += 25;
           if (rec.nTpl && rec.nTpl.indexOf(tok) !== -1) s += 90;
+          if (rec.nCamera && rec.nCamera.indexOf(tok) !== -1) s += 110;
         });
         return s;
       }
@@ -3960,6 +4039,7 @@
         html += '<span class="card-title">' + highlight(rec.title, tokens) + "</span>";
         html += '<span class="badges">';
         html += talanBadgeHtml(rec);
+        html += cameraBadgeHtml(rec);
         html += '<span class="badge ' + (isCourt ? "court" : "fine") + '">' + esc(fineLabel(rec.fine)) + "</span>";
         html += '<span class="badge ' + pointsClass(rec.points) + '">' + esc(pointsLabel(rec.points)) + "</span>";
         if (rec.templates.length) {
@@ -3982,7 +4062,7 @@
       }
 
       function bodyHtml(rec) {
-        var html = talanBoxHtml(rec);
+        var html = cameraBoxHtml(rec) + talanBoxHtml(rec);
         if (rec.signs.length) {
           html += '<p class="detail-label">' +
                   (rec.signs.length === 1 ? "התמרור הקשור לסעיף" : "התמרורים הקשורים לסעיף") + "</p>";
