@@ -3526,7 +3526,7 @@
           html += '<span class="badge tpl" title="לסעיף זה יש פורמט נסיבות מומלץ — הוא נפתח עם הסעיף, צמוד לנוסח האישום">' + tplIconSvg() +
                   "פורמט נסיבות</span>";
         }
-        html += '<span class="badge plain">' + esc(rec.chapterShort) + " · " + esc(rec.section) + "</span>";
+        html += '<span class="badge plain">' + esc(rec.section) + "</span>";
         html += '<span class="badge plain">עמ׳ ' + rec.page + " בחוברת</span>";
         html += "</span></span>";
         html += "</button>";
@@ -3573,7 +3573,6 @@
         html += "<div><dt>קנס</dt><dd>" + esc(fineLabel(rec.fine)) + "</dd></div>";
         html += "<div><dt>ניקוד</dt><dd>" + esc(pointsLabel(rec.points)) + "</dd></div>";
         html += "<div><dt>עמוד בחוברת</dt><dd>עמ׳ " + rec.page + "</dd></div>";
-        html += "<div><dt>פרק</dt><dd>" + esc(rec.chapter.replace(/'/g, "׳")) + "</dd></div>";
         html += "<div><dt>נושא</dt><dd>" + esc(rec.section) + "</dd></div>";
         html += "</dl>";
         var fav = isFav(rec);
