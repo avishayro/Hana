@@ -1637,6 +1637,38 @@
       var recentSearches = loadList(RECENT_STORE).slice(0, RECENT_MAX);
       var recentTimer = null;
 
+      /* ---------- personal popularity (this device only) ----------
+         How many times this user opened each section, keyed by the
+         section's stable favKey (code|chapter|page). The all-sections
+         feed is ordered by it, most opened first; sections never
+         opened follow in booklet order. Search results keep their
+         relevance ranking. These counts stay in localStorage on this
+         device and are never sent anywhere. */
+      var POP_STORE = "hana:section-opens:v1";
+      function loadPopCounts() {
+        try {
+          var v = JSON.parse(localStorage.getItem(POP_STORE) || "{}");
+          if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+          var out = {};
+          Object.keys(v).forEach(function (k) {
+            var n = Math.floor(Number(v[k]));
+            if (k && isFinite(n) && n > 0) out[k] = Math.min(n, 9999);
+          });
+          return out;
+        } catch (e) { return {}; }
+      }
+      var popCounts = loadPopCounts();
+      function savePopCounts() {
+        try { localStorage.setItem(POP_STORE, JSON.stringify(popCounts)); }
+        catch (e) { /* storage unavailable: keep in memory */ }
+      }
+      function popCount(rec) { return popCounts[rec.favKey] || 0; }
+      function hasPopularity() { return Object.keys(popCounts).length > 0; }
+      function recordSectionOpen(rec) {
+        popCounts[rec.favKey] = Math.min(popCount(rec) + 1, 9999);
+        savePopCounts();
+      }
+
       /* ---------- text normalization for search ---------- */
       var FINALS = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
       function norm(s) {
@@ -2185,6 +2217,18 @@
                    rec.nTalan].join(" ");
         return rec;
       });
+
+      // Drop popularity counts for sections no longer in the booklet
+      // (e.g. after an edition update moved or removed them).
+      (function () {
+        var known = {};
+        records.forEach(function (r) { known[r.favKey] = true; });
+        var pruned = false;
+        Object.keys(popCounts).forEach(function (k) {
+          if (!known[k]) { delete popCounts[k]; pruned = true; }
+        });
+        if (pruned) savePopCounts();
+      })();
 
       TEMPLATES.forEach(function (t) {
         t.nHay = norm(t.title + " פורמט נסיבות " + t.codes.join(" ") + " " + t.text);
@@ -3468,7 +3512,16 @@
           }
         });
         if (!tokens.length) {
-          return { list: out.map(function (x) { return x.rec; }), tokens: tokens };
+          var feed = out.map(function (x) { return x.rec; });
+          if (state.view === "all") {
+            // The all-sections feed: this user's most opened sections
+            // first, then the rest in booklet order. (Favorites keep
+            // booklet order; searching ranks by relevance below.)
+            feed.sort(function (a, b) {
+              return popCount(b) - popCount(a) || a.idx - b.idx;
+            });
+          }
+          return { list: feed, tokens: tokens };
         }
         out.sort(function (a, b) { return b.score - a.score || a.rec.idx - b.rec.idx; });
         var strictList = out.map(function (x) { return x.rec; });
@@ -4588,7 +4641,9 @@
                 " · המתאים ביותר ראשון · החיפוש לומד מהבחירות"
               : searching
                 ? total + (total === 1 ? " תוצאה מכל הסעיפים" : " תוצאות מכל הסעיפים")
-                : total + (total === 1 ? " תוצאה" : " תוצאות")) +
+                : hasPopularity()
+                  ? total + " סעיפים · הפופולריים אצלך ראשונים"
+                  : total + (total === 1 ? " תוצאה" : " תוצאות")) +
           (visible.length < total
             ? ' <span class="showing">(מוצגות ' + visible.length + " ראשונות)</span>"
             : "");
@@ -5233,6 +5288,16 @@
         if (!head) return;
         var key = head.getAttribute("data-toggle");
         state.openKey = state.openKey === key ? null : key;
+        if (state.openKey) {
+          // One more personal-popularity count for this section
+          // (local only; closing a section does not count).
+          for (var pi = 0; pi < current.length; pi++) {
+            if (current[pi].key === key) {
+              recordSectionOpen(current[pi]);
+              break;
+            }
+          }
+        }
         if (state.openKey) els.q.blur();
         if (state.openKey && state.query.trim()) recordSearch(state.query);
         if (state.openKey && state.learnContext &&
