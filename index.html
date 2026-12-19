@@ -106,13 +106,86 @@
         header.booklet { border-radius: 0 0 18px 18px; }
       }
       header.booklet h1 {
-        margin: 0 0 4px;
+        margin: 0;
         font-size: 1.65rem;
         font-weight: 800;
         line-height: 1.2;
       }
-      header.booklet .edition { margin: 0; font-size: 1.02rem; opacity: .92; }
-      header.booklet .edition bdi { font-variant-numeric: tabular-nums; }
+
+      /* ---------- rotating banner (under the main title) ----------
+         Add a banner by adding another .banner-slide inside
+         #bannerRotator; rotation + dots switch on automatically
+         when there is more than one slide. */
+      .banner-rotator { margin-top: 12px; }
+      .banner-slide {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 12px;
+        background: rgba(255, 255, 255, .12);
+        border: 1px solid rgba(255, 255, 255, .38);
+        border-radius: 12px;
+      }
+      .banner-slide[hidden] { display: none; }
+      .banner-slide.banner-in { animation: banner-in .35s ease-out; }
+      @keyframes banner-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .banner-slide.banner-in { animation: none; }
+      }
+      .banner-text { flex: 1; min-width: 0; line-height: 1.3; }
+      .banner-text strong { display: block; font-size: 1.05rem; font-weight: 800; }
+      .banner-text span { display: block; font-size: .95rem; opacity: .92; }
+      .banner-btn {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 48px;
+        padding: 10px 16px;
+        border: 0;
+        border-radius: 10px;
+        background: #ffffff;
+        color: var(--navy);
+        font-size: 1.05rem;
+        font-weight: 800;
+        white-space: nowrap;
+        box-shadow: var(--shadow);
+      }
+      .banner-btn svg { width: 20px; height: 20px; flex: none; }
+      .banner-dots {
+        display: flex;
+        justify-content: center;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .banner-dots[hidden] { display: none; }
+      .banner-dots button {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        display: grid;
+        place-items: center;
+      }
+      .banner-dots button::after {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, .45);
+      }
+      .banner-dots button[aria-current="true"]::after { background: #ffffff; }
+      @media (max-width: 420px) {
+        .banner-slide { gap: 9px; padding: 9px 10px; }
+        .banner-text strong { font-size: .98rem; }
+        .banner-text span { font-size: .88rem; }
+        .banner-btn { min-height: 46px; padding: 9px 12px; font-size: 1rem; }
+      }
 
       /* ---------- sticky search ---------- */
       .searchbar {
@@ -1144,6 +1217,11 @@
         text-align: center;
       }
       footer.source p { margin: 0; }
+      footer.source .edition {
+        margin-bottom: 4px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
       footer.source .copyright {
         margin-top: 6px;
         color: var(--ink);
@@ -1169,7 +1247,22 @@
     <div class="wrap">
       <header class="booklet">
         <h1>חנ״א – חיפוש סעיפי עבירות</h1>
-        <p class="edition">מהדורה דצמבר 2026 · פרקים א׳–י׳ · 709 רשומות · 16 פורמטי נסיבות</p>
+        <!-- Rotating banner area: add future banners/messages as
+             additional .banner-slide elements here. -->
+        <div class="banner-rotator" id="bannerRotator">
+          <div class="banner-slide" data-banner="share">
+            <div class="banner-text">
+              <strong>מכירים מישהו שזה יעזור לו בשטח?</strong>
+              <span>שלחו לו את הקישור לממשק — שימושי ומהיר</span>
+            </div>
+            <button class="banner-btn" id="shareSiteBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
+              <span id="shareSiteBtnText">שיתוף לחברים</span>
+            </button>
+          </div>
+          <div class="banner-dots" id="bannerDots" hidden></div>
+          <p class="sr-only" id="shareSiteStatus" role="status" aria-live="polite"></p>
+        </div>
       </header>
 
       <div class="searchbar" id="searchbar">
@@ -1320,7 +1413,8 @@
       </section>
 
       <footer class="source">
-        <p>מקור: חנ״א מהדורה דצמבר 2026 · יש לאמת מול החוברת לפני רישום דו״ח</p>
+        <p class="edition">מהדורה דצמבר 2026 · פרקים א׳–י׳ · 709 רשומות · 16 פורמטי נסיבות</p>
+        <p>מקור: חנ״א · יש לאמת מול החוברת לפני רישום דו״ח</p>
         <p class="copyright">© 2026 אבישי רוטמן · הממשק נבנה על ידי אבישי רוטמן. כל הזכויות שמורות — אין להעתיק, לשכפל או להפיץ את הממשק, כולו או חלקו, ללא אישור מראש ובכתב.</p>
       </footer>
     </div>
@@ -6701,6 +6795,141 @@
 
       buildChips();
       render();
+    </script>
+    <script>
+      (function () {
+        /* ---------- rotating banner ---------- */
+        var rotator = document.getElementById("bannerRotator");
+        if (rotator) {
+          var slides = Array.prototype.slice.call(
+            rotator.querySelectorAll(".banner-slide"));
+          var dotsWrap = document.getElementById("bannerDots");
+          if (slides.length > 1 && dotsWrap) {
+            var current = 0;
+            var timer = null;
+            var reduced = window.matchMedia &&
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            var dots = slides.map(function (_, i) {
+              var dot = document.createElement("button");
+              dot.type = "button";
+              dot.setAttribute("aria-label", "באנר " + (i + 1) + " מתוך " + slides.length);
+              dot.addEventListener("click", function () { show(i); restart(); });
+              dotsWrap.appendChild(dot);
+              return dot;
+            });
+            dotsWrap.hidden = false;
+            function show(i) {
+              current = (i + slides.length) % slides.length;
+              slides.forEach(function (slide, j) {
+                slide.hidden = j !== current;
+                slide.classList.remove("banner-in");
+                if (j === current) {
+                  void slide.offsetWidth;
+                  slide.classList.add("banner-in");
+                }
+              });
+              dots.forEach(function (dot, j) {
+                dot.setAttribute("aria-current", j === current ? "true" : "false");
+              });
+            }
+            function restart() {
+              if (timer) window.clearInterval(timer);
+              timer = null;
+              if (reduced || document.hidden) return;
+              timer = window.setInterval(function () { show(current + 1); }, 6000);
+            }
+            function pause() {
+              if (timer) window.clearInterval(timer);
+              timer = null;
+            }
+            rotator.addEventListener("mouseenter", pause);
+            rotator.addEventListener("mouseleave", restart);
+            rotator.addEventListener("focusin", pause);
+            rotator.addEventListener("focusout", restart);
+            rotator.addEventListener("touchstart", pause, { passive: true });
+            document.addEventListener("visibilitychange", restart);
+            show(0);
+            restart();
+          }
+        }
+
+        /* ---------- share the site with friends ---------- */
+        var shareBtn = document.getElementById("shareSiteBtn");
+        if (!shareBtn) return;
+        var shareBtnText = document.getElementById("shareSiteBtnText");
+        var shareStatus = document.getElementById("shareSiteStatus");
+        var SITE_URL = "https://avishayro.github.io/Hana/";
+        var SHARE_TEXT = "חנ״א – חיפוש סעיפי עבירות: ממשק מהיר לחיפוש סעיפים, " +
+          "קנסות, נקודות ופורמטי נסיבות. שווה לשמור בנייד:";
+        var resetTimer = null;
+
+        function announce(message, buttonLabel) {
+          if (shareStatus) shareStatus.textContent = message;
+          if (buttonLabel && shareBtnText) {
+            shareBtnText.textContent = buttonLabel;
+            if (resetTimer) window.clearTimeout(resetTimer);
+            resetTimer = window.setTimeout(function () {
+              shareBtnText.textContent = "שיתוף לחברים";
+            }, 3000);
+          }
+        }
+
+        function copyLink() {
+          var message = SHARE_TEXT + "\n" + SITE_URL;
+          function done() {
+            announce("הקישור הועתק — אפשר להדביק ולשלוח לחברים", "הועתק ✓");
+          }
+          function failed() {
+            announce("לא ניתן להעתיק אוטומטית. הכתובת: " + SITE_URL, null);
+            if (shareBtnText) shareBtnText.textContent = SITE_URL.replace("https://", "");
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(message).then(done, function () {
+              legacyCopy(message) ? done() : failed();
+            });
+          } else if (legacyCopy(message)) {
+            done();
+          } else {
+            failed();
+          }
+        }
+
+        function legacyCopy(text) {
+          try {
+            var area = document.createElement("textarea");
+            area.value = text;
+            area.setAttribute("readonly", "");
+            area.style.position = "fixed";
+            area.style.opacity = "0";
+            document.body.appendChild(area);
+            area.select();
+            area.setSelectionRange(0, text.length);
+            var ok = document.execCommand("copy");
+            document.body.removeChild(area);
+            return ok;
+          } catch (e) {
+            return false;
+          }
+        }
+
+        shareBtn.addEventListener("click", function () {
+          if (navigator.share) {
+            navigator.share({
+              title: "חנ״א – חיפוש סעיפי עבירות",
+              text: SHARE_TEXT,
+              url: SITE_URL
+            }).then(function () {
+              announce("תודה על השיתוף!", null);
+            }, function (err) {
+              /* User closed the share sheet: stay quiet. Any other
+                 failure falls back to copying the link. */
+              if (!err || err.name !== "AbortError") copyLink();
+            });
+          } else {
+            copyLink();
+          }
+        });
+      })();
     </script>
   <script>
 (function(){try{
