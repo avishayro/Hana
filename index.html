@@ -1405,14 +1405,6 @@
               <dt>כביש</dt>
               <dd id="locRoad">בודק…</dd>
             </div>
-            <div>
-              <dt>קואורדינטות</dt>
-              <dd><bdi id="locCoords" dir="ltr"></bdi></dd>
-            </div>
-            <div>
-              <dt>דיוק GPS</dt>
-              <dd id="locAccuracy"></dd>
-            </div>
             <div id="locHeadingWrap" hidden>
               <dt>כיוון נסיעה</dt>
               <dd id="locHeading"></dd>
@@ -5921,8 +5913,6 @@
         kmNote: document.getElementById("locKmNote"),
         address: document.getElementById("locAddress"),
         road: document.getElementById("locRoad"),
-        coords: document.getElementById("locCoords"),
-        accuracy: document.getElementById("locAccuracy"),
         headingWrap: document.getElementById("locHeadingWrap"),
         heading: document.getElementById("locHeading"),
         time: document.getElementById("locTime"),
@@ -6169,17 +6159,24 @@
         govmapLoadScript();
       }
 
+      /* Hard timeout: the returned promise always settles by ms, even
+         if AbortController is unavailable or the response body stalls
+         mid-JSON — a lookup must never hang the location card. */
       function fetchJson(url, opts, ms) {
+        ms = ms || 12000;
         opts = opts || {};
         if (typeof AbortController !== "undefined") {
           var ctrl = new AbortController();
           opts.signal = ctrl.signal;
-          setTimeout(function () { ctrl.abort(); }, ms || 12000);
+          setTimeout(function () { ctrl.abort(); }, ms);
         }
-        return fetch(url, opts).then(function (res) {
+        var req = fetch(url, opts).then(function (res) {
           if (!res.ok) throw new Error("http " + res.status);
           return res.json();
         });
+        return Promise.race([req, new Promise(function (resolve, reject) {
+          setTimeout(function () { reject(new Error("timeout")); }, ms + 500);
+        })]);
       }
       var OVERPASS = [
         "https://overpass-api.de/api/interpreter",
@@ -6188,23 +6185,34 @@
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter"
       ];
-      /* Race the primary mirrors in parallel (GET) and take the first
-         JSON answer, aborting the rest; the remaining mirrors are only
-         asked if every primary fails, so the device coordinates are
-         not broadcast to every operator at once. Sequential retries
-         meant one slow mirror (15-30 s timeouts, several in a row)
-         left the road number and km blank long after the address was
-         already shown; the mirrors are individually flaky, so the
-         race is what makes the lookup land at all. */
+      /* Race ALL mirrors in parallel (GET) and take the first JSON
+         answer, aborting the rest. The mirrors are individually
+         flaky — some hang until the abort fires, some answer an
+         error page — so asking them in sequential groups meant one
+         hanging mirror burned a full timeout per group per attempt
+         and the km headline sat on "מחשב…" for minutes (road 471,
+         2026-12-19). Racing them together, with a hard settle timer
+         on top of the per-request aborts, bounds every query to ms. */
       function overpass(query, ms) {
-        return overpassRace(OVERPASS.slice(0, 3), query, ms)
-          .catch(function () {
-            return overpassRace(OVERPASS.slice(3), query, ms);
-          });
+        return overpassRace(OVERPASS, query, ms);
       }
       function overpassRace(mirrors, query, ms) {
         return new Promise(function (resolve, reject) {
           var pending = mirrors.length, settled = false, ctrls = [];
+          function finish(ok, value) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(hardTimer);
+            ctrls.forEach(function (c) { try { c.abort(); } catch (e) {} });
+            if (ok) resolve(value);
+            else reject(value);
+          }
+          /* even if a fetch ignores its abort signal or stalls in
+             res.json(), the race itself settles by ms */
+          var hardTimer = setTimeout(function () {
+            finish(false, new Error("overpass timeout"));
+          }, ms + 500);
+          if (!pending) { finish(false, new Error("overpass unavailable")); return; }
           mirrors.forEach(function (base) {
             var opts = {};
             if (typeof AbortController !== "undefined") {
@@ -6218,16 +6226,10 @@
                 if (!res.ok) throw new Error("http " + res.status);
                 return res.json();
               })
-              .then(function (data) {
-                if (settled) return;
-                settled = true;
-                ctrls.forEach(function (c) { try { c.abort(); } catch (e) {} });
-                resolve(data);
-              })
+              .then(function (data) { finish(true, data); })
               .catch(function () {
                 if (!settled && --pending === 0) {
-                  settled = true;
-                  reject(new Error("overpass unavailable"));
+                  finish(false, new Error("overpass unavailable"));
                 }
               });
           });
@@ -6432,9 +6434,8 @@
         locEls.km.hidden = true;
         locEls.address.textContent = "מתרגם לכתובת…";
         locEls.road.textContent = "בודק…";
-        locEls.coords.textContent = lat.toFixed(6) + ", " + lon.toFixed(6);
-        locEls.accuracy.textContent = "±" + Math.round(acc) + " מ׳" +
-          (acc > 50 ? " — דיוק נמוך, זהירות" : "");
+        /* coordinates and GPS accuracy are deliberately not shown;
+           acc is still used internally for the on-road threshold */
         if (pos.coords.heading != null && !isNaN(pos.coords.heading) &&
             pos.coords.speed != null && pos.coords.speed > 1) {
           locEls.heading.textContent = headingText(pos.coords.heading) +
@@ -6464,6 +6465,36 @@
                          stone: null, stoneState: "pending", stones: [] };
         var kmStarted = false, nearestSettled = false, kmGen = 0;
         var estimateTimer = null, estimateWaited = false;
+        /* Hard budget for resolving the km once the road number is
+           known: stone lookup + estimate together get KM_BUDGET_MS,
+           after which the headline settles on "ק״מ לא זמין" — it must
+           never sit on "מחשב…/מחפש…" indefinitely. A km stone that
+           still arrives later may upgrade the unavailable state. */
+        var KM_BUDGET_MS = 15000;
+        var kmWatchdog = null, kmDeadlineAt = 0, kmTimedOut = false;
+        function clearKmWatchdog() {
+          if (kmWatchdog) { clearTimeout(kmWatchdog); kmWatchdog = null; }
+        }
+        function armKmWatchdog() {
+          if (kmWatchdog || kmTimedOut) return;
+          kmDeadlineAt = Date.now() + KM_BUDGET_MS;
+          kmWatchdog = setTimeout(function () {
+            kmWatchdog = null;
+            if (seq !== locState.seq) return;
+            if (roadInfo.stone ||
+                (roadInfo.kmState === "done" && roadInfo.km != null)) return;
+            kmTimedOut = true;
+            kmGen++; /* in-flight estimate attempts are now stale */
+            if (estimateTimer) {
+              clearTimeout(estimateTimer); estimateTimer = null;
+            }
+            if (roadInfo.stoneState === "pending") {
+              roadInfo.stoneState = "failed";
+            }
+            roadInfo.kmState = "unavailable";
+            refreshHeadline();
+          }, KM_BUDGET_MS);
+        }
         function fmtKm(v) {
           return Math.abs(v - Math.round(v)) < 0.05
             ? String(Math.round(v)) : v.toFixed(1);
@@ -6528,6 +6559,13 @@
         }
         function kmUnavailable(gen) {
           if (gen != null && gen !== kmGen) return;
+          if (roadInfo.stoneState !== "pending") clearKmWatchdog();
+          if (estimateTimer) {
+            clearTimeout(estimateTimer); estimateTimer = null;
+          }
+          /* if the stone lookup is still pending it may yet upgrade
+             this; until then the box shows the pending state, bounded
+             by the watchdog armed when the road number became known */
           roadInfo.kmState = "unavailable";
           refreshHeadline();
         }
@@ -6569,14 +6607,24 @@
         function ensureKm() {
           if (!roadInfo.ref || kmStarted) return;
           applyStone();
-          if (roadInfo.stone) { refreshHeadline(); return; }
+          if (roadInfo.stone) {
+            clearKmWatchdog();
+            refreshHeadline();
+            return;
+          }
+          if (kmTimedOut) {
+            roadInfo.kmState = "unavailable";
+            refreshHeadline();
+            return;
+          }
+          armKmWatchdog();
           if (roadInfo.stoneState === "pending" && !estimateWaited) {
             estimateWaited = true;
             refreshHeadline();
             estimateTimer = setTimeout(function () {
               estimateTimer = null;
               if (seq === locState.seq) ensureKm();
-            }, 4000);
+            }, 3000);
             return;
           }
           if (roadInfo.stoneState === "pending" && estimateTimer) return;
@@ -6584,6 +6632,12 @@
         }
         function startEstimate() {
           if (!roadInfo.ref || kmStarted || roadInfo.stone) return;
+          if (kmTimedOut) {
+            roadInfo.kmState = "unavailable";
+            refreshHeadline();
+            return;
+          }
+          armKmWatchdog();
           kmStarted = true;
           var gen = ++kmGen;
           roadInfo.kmState = "pending";
@@ -6594,17 +6648,17 @@
           }
           var ref = roadInfo.ref, bbox = "(29.3,34.1,33.4,36.0)";
           var relationAttempt =
-            { q: '[out:json][timeout:25];relation["route"="road"]["ref"="' +
+            { q: '[out:json][timeout:10];relation["route"="road"]["ref"="' +
                  ref + '"]' + bbox + ";out geom;",
-              ms: 30000, parse: kmFromRelations };
+              ms: 9000, parse: kmFromRelations };
           var waysAttempt =
-            { q: '[out:json][timeout:40];way["highway"~"^(motorway|trunk|primary|' +
+            { q: '[out:json][timeout:12];way["highway"~"^(motorway|trunk|primary|' +
                  'secondary)$"]["ref"="' + ref + '"]' + bbox + ";out geom;",
-              ms: 45000, parse: kmFromWays };
+              ms: 12000, parse: kmFromWays };
           var waysBroadAttempt =
-            { q: '[out:json][timeout:40];way["highway"]["ref"="' + ref + '"]' +
+            { q: '[out:json][timeout:12];way["highway"]["ref"="' + ref + '"]' +
                  bbox + ";out geom;",
-              ms: 45000, parse: kmFromWays };
+              ms: 12000, parse: kmFromWays };
           /* Major (1-2 digit) roads usually have a route relation and
              far too many ways to chain; 3+ digit roads often have no
              relation at all (471 has none), so chain their ways first
@@ -6615,13 +6669,20 @@
           (function runAttempt(n) {
             if (seq !== locState.seq || gen !== kmGen) return;
             if (n >= attempts.length) { kmUnavailable(gen); return; }
-            overpass(attempts[n].q, attempts[n].ms).then(function (data) {
+            /* each attempt gets only what is left of the overall km
+               budget, so the sequence of attempts can never stretch
+               past the watchdog deadline */
+            var remaining = kmDeadlineAt - Date.now();
+            if (remaining < 1200) { kmUnavailable(gen); return; }
+            overpass(attempts[n].q,
+                     Math.min(attempts[n].ms, remaining)).then(function (data) {
               if (seq !== locState.seq || gen !== kmGen) return;
               var result = null;
               try { result = attempts[n].parse(data); } catch (e) { result = null; }
               if (result) {
                 roadInfo.km = result.km;
                 roadInfo.kmState = "done";
+                clearKmWatchdog();
                 refreshHeadline();
               } else {
                 runAttempt(n + 1);
@@ -6680,6 +6741,7 @@
             if (!dup) roadInfo.stones.push(st);
           });
           if (applyStone()) {
+            clearKmWatchdog();
             if (estimateTimer) { clearTimeout(estimateTimer); estimateTimer = null; }
           }
           refreshHeadline();
@@ -6812,7 +6874,7 @@
             return Promise.race([
               Promise.resolve(call),
               new Promise(function (resolve) {
-                setTimeout(function () { resolve(null); }, 15000);
+                setTimeout(function () { resolve(null); }, 8000);
               })
             ]).then(function (resp) {
               return parseLayerData(resp, name);
@@ -6826,13 +6888,13 @@
           var viaMapExpected = !!GOVMAP_TOKEN;
           if (viaMapExpected) {
             /* the embedded map may still be loading: query the stone
-               layers as soon as it is, and give up waiting after 25 s
+               layers as soon as it is, and give up waiting after 12 s
                (the estimate has long since taken over by then) */
             govmapState.onLoaded = function () {
               if (seq !== locState.seq) return;
               fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
             };
-            setTimeout(stoneLookupDone, 25000);
+            setTimeout(stoneLookupDone, 12000);
             if (govmapState.loaded) {
               fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
             }
@@ -6887,16 +6949,16 @@
           })
           .catch(function () {
             if (seq !== locState.seq) return;
-            locEls.address.textContent = "לא ניתן לתרגם לכתובת כרגע (אין רשת?) — הקואורדינטות תקפות";
+            locEls.address.textContent = "לא ניתן לתרגם לכתובת כרגע (אין רשת?)";
           });
 
         /* Nearest road: every highway way nearby, numbered by its ref
            tag or, failing that, by a known road name — the address
            alone ("כביש מכבית") carries no number. Then the km
            estimate along that road's route. */
-        var q = "[out:json][timeout:15];" +
+        var q = "[out:json][timeout:10];" +
           "way(around:300," + lat + "," + lon + ')[\"highway\"];out tags geom;';
-        overpass(q, 20000).then(function (data) {
+        overpass(q, 10000).then(function (data) {
           if (seq !== locState.seq) return;
           nearestSettled = true;
           var best = null;
@@ -6925,6 +6987,12 @@
                restart the km lookup for the corrected road (the
                stones already fetched are re-matched against it) */
             kmStarted = false;
+            kmTimedOut = false;
+            kmDeadlineAt = 0;
+            clearKmWatchdog();
+            if (estimateTimer) {
+              clearTimeout(estimateTimer); estimateTimer = null;
+            }
             roadInfo.km = null;
             roadInfo.kmState = "unknown";
             roadInfo.stone = null;
