@@ -1463,30 +1463,55 @@
             אין להעתיק, לשכפל או להפיץ את הממשק, כולו או חלקו, ללא אישור מראש ובכתב.
           </p>
         </div>
-        <button class="disclaimer-accept" id="disclaimerAccept" type="button">הבנתי, אפשר להמשיך</button>
+        <button class="disclaimer-accept" id="disclaimerAccept" type="button">קראתי והבנתי</button>
       </section>
     </div>
 
     <script>
       (function () {
-        var STORE_KEY = "hana:disclaimer:v1";
+        /* Entry gate: every new user, and every user once per calendar
+           day, must see and accept the disclaimer before using the app.
+           The accepted date is stored on the device; a missing or older
+           date means the dialog is pending. The check is not a one-off
+           at load: it re-runs when the app returns to the foreground
+           (background resume, bfcache restore) and every minute while
+           open, so a tab/PWA left open overnight still shows it the
+           next day. Key bumped to v2 on 2026-12-19 so every existing
+           user sees it once on their next entry, then once a day. */
+        var STORE_KEY = "hana:disclaimer:v2";
         var backdrop = document.getElementById("disclaimerBackdrop");
         var acceptButton = document.getElementById("disclaimerAccept");
         var page = document.querySelector(".wrap");
-        var now = new Date();
-        var today = now.getFullYear() + "-" +
-          String(now.getMonth() + 1).padStart(2, "0") + "-" +
-          String(now.getDate()).padStart(2, "0");
-        var acceptedToday = false;
-
+        // In-memory copy of the accepted date, so acceptance still
+        // counts for this session where storage is unavailable
+        // (private mode / in-app webview) instead of re-showing the
+        // dialog on every return to the foreground.
+        var acceptedDate = null;
         try {
-          acceptedToday = localStorage.getItem(STORE_KEY) === today;
-        } catch (e) {
-          acceptedToday = false;
+          acceptedDate = localStorage.getItem(STORE_KEY);
+        } catch (e) { /* storage unavailable: new user, show it */ }
+
+        function todayStr() {
+          var now = new Date();
+          return now.getFullYear() + "-" +
+            String(now.getMonth() + 1).padStart(2, "0") + "-" +
+            String(now.getDate()).padStart(2, "0");
         }
-        if (acceptedToday) return;
+        function disclaimerPending() {
+          var today = todayStr();
+          if (acceptedDate === today) return false;
+          try {
+            // Another tab on this device may have accepted today.
+            if (localStorage.getItem(STORE_KEY) === today) {
+              acceptedDate = today;
+              return false;
+            }
+          } catch (e) { /* fall through to the in-memory date */ }
+          return true;
+        }
 
         function showDisclaimer() {
+          if (!backdrop.hidden) return; // already up: don't steal focus
           backdrop.hidden = false;
           document.body.classList.add("disclaimer-open");
           if (page) {
@@ -1503,41 +1528,64 @@
             page.removeAttribute("aria-hidden");
           }
         }
-        // The main script's history manager calls these on popstate:
-        // Android back dismisses the dialog for this visit only (the
-        // acceptance is not recorded), forward brings it back.
+        // The main script's history manager calls these on popstate.
+        // While today's acceptance is still pending, nothing dismisses
+        // the gate except tapping "קראתי והבנתי": not a tap outside
+        // the dialog, not Escape, and not back/forward navigation
+        // (the history manager re-arms the dialog entry on back).
+        window.__hanaDisclaimerPending = disclaimerPending;
         window.__hanaDisclaimerShow = function () {
-          var accepted = false;
-          try { accepted = localStorage.getItem(STORE_KEY) === today; }
-          catch (e) { accepted = false; }
-          if (accepted) { hideDisclaimer(); return; }
-          showDisclaimer();
+          if (disclaimerPending()) showDisclaimer();
+          else hideDisclaimer();
         };
-        window.__hanaDisclaimerHide = hideDisclaimer;
+        window.__hanaDisclaimerHide = function () {
+          if (!disclaimerPending()) hideDisclaimer();
+        };
+        function checkDisclaimer() {
+          if (disclaimerPending()) showDisclaimer();
+        }
 
-        // One history entry for the dialog, so the Android back button
-        // closes it instead of leaving the app. On a reload while the
-        // dialog entry is already current, do not stack another one.
+        // One history entry for the dialog on a fresh entry, so the
+        // Android back button lands on the base state under the gate
+        // instead of leaving the app. On a reload while the dialog
+        // entry is already current, do not stack another one; on a
+        // reload deep inside the app, show the gate over the current
+        // step so accepting keeps the user's place.
         try {
-          if (!(history.state && history.state.disclaimer)) {
+          var entryState = history.state;
+          if (disclaimerPending() &&
+              !(entryState && entryState.disclaimer) &&
+              !(entryState && entryState.hanaNav && entryState.depth > 0)) {
             history.pushState({ hanaNav: 1, depth: 1, disclaimer: 1,
               snap: { v: "all", q: "", ok: null, ot: null, lo: 0,
                       cf: 0, cq: "", cv: "private" } }, "");
           }
         } catch (e) { /* history unavailable: dialog still works */ }
-        showDisclaimer();
+        checkDisclaimer();
 
         document.addEventListener("keydown", function (ev) {
-          if (!backdrop.hidden && ev.key === "Tab") {
+          if (backdrop.hidden) return;
+          if (ev.key === "Tab") {
+            ev.preventDefault();
+            acceptButton.focus({ preventScroll: true });
+          } else if (ev.key === "Escape") {
+            ev.preventDefault(); // Escape never dismisses the gate
+          }
+        });
+        // Tapping outside the dialog does not dismiss it either;
+        // it only returns focus to the accept button.
+        backdrop.addEventListener("click", function (ev) {
+          if (ev.target === backdrop) {
             ev.preventDefault();
             acceptButton.focus({ preventScroll: true });
           }
         });
 
         acceptButton.addEventListener("click", function () {
+          acceptedDate = todayStr();
           try {
-            localStorage.setItem(STORE_KEY, today);
-          } catch (e) { /* storage unavailable: close for this visit only */ }
+            localStorage.setItem(STORE_KEY, acceptedDate);
+          } catch (e) { /* storage unavailable: counts for this session */ }
           hideDisclaimer();
           acceptButton.blur();
           // Pop the dialog's history entry silently, so the next back
@@ -1546,6 +1594,16 @@
             window.__hanaNavCloseDisclaimer();
           }
         });
+
+        // Re-check on every return to the app and while it stays open
+        // across midnight: a new day means the gate comes up again,
+        // even without a reload.
+        window.addEventListener("pageshow", checkDisclaimer);
+        window.addEventListener("focus", checkDisclaimer);
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) checkDisclaimer();
+        });
+        setInterval(checkDisclaimer, 60000);
       })();
     </script>
 
@@ -1872,6 +1930,21 @@
       };
       window.addEventListener("popstate", function (ev) {
         if (!navEnabled) return;
+        if (window.__hanaDisclaimerPending &&
+            window.__hanaDisclaimerPending()) {
+          // Disclaimer gate is up: back neither dismisses it nor
+          // leaves the app. Re-arm its history entry and keep it
+          // showing; only "קראתי והבנתי" removes it.
+          try {
+            history.pushState({ hanaNav: 1, depth: 1, disclaimer: 1,
+              snap: navBaseSnap }, "");
+          } catch (e) { /* dialog stays up regardless */ }
+          navSuppressDepth = null;
+          navDepth = 1;
+          navStack[1] = navBaseSnap;
+          if (window.__hanaDisclaimerShow) window.__hanaDisclaimerShow();
+          return;
+        }
         var st = ev.state;
         if (!st || !st.hanaNav || typeof st.depth !== "number") {
           // The entry below the app's steps (the original page entry,
