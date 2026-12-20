@@ -1172,6 +1172,26 @@
         overflow-wrap: anywhere;
       }
       .announcement-text[hidden] { display: none; }
+      /* "showAck": false in announcement.json: no "הבנתי" button,
+         a small ✕ in the head corner closes instead (tapping
+         outside the card closes too). */
+      .announcement-close {
+        flex: none;
+        margin-inline-start: auto;
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, .16);
+        color: var(--navy-ink);
+      }
+      .announcement-close svg { width: 20px; height: 20px; }
+      .announcement-close[hidden] { display: none; }
+      .announcement-accept[hidden] { display: none; }
+      .announcement.no-ack .announcement-text { margin-bottom: 0; }
       .announcement-accept {
         width: 100%;
         min-height: 56px;
@@ -1575,7 +1595,7 @@
     </div>
 
     <div class="announcement-backdrop" id="announcementBackdrop" hidden>
-      <section class="announcement" role="dialog" aria-modal="true"
+      <section class="announcement" id="announcementCard" role="dialog" aria-modal="true"
                aria-labelledby="announcementTitle" aria-describedby="announcementText">
         <div class="announcement-head">
           <div class="announcement-icon" aria-hidden="true">
@@ -1585,6 +1605,11 @@
             </svg>
           </div>
           <h2 id="announcementTitle">הודעה</h2>
+          <button class="announcement-close" id="announcementClose" type="button" aria-label="סגירת ההודעה" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18"></path>
+            </svg>
+          </button>
         </div>
         <div class="announcement-body">
           <p class="announcement-text" id="announcementText"></p>
@@ -1743,16 +1768,23 @@
                "id": "2026-12-20-1",
                "title": "כותרת ההודעה",
                "body": "תוכן ההודעה. אפשר לרדת שורה עם \n",
-               "active": true
+               "active": true,
+               "showAck": true
              }
 
            To send a new message: edit announcement.json, set
            "active": true and give it a NEW "id" (any unique string,
            e.g. the date plus a number). Each user sees it once:
-           tapping "הבנתי" stores the id on their device
+           dismissing it stores the id on their device
            (localStorage "hana:announcement-seen") and it is not
            shown again until the id changes. Set "active": false
            (or remove the file) to switch announcements off.
+           "showAck" picks how the message is dismissed, per message:
+           true (or missing) shows the "הבנתי" button and only that
+           button closes it; false hides "הבנתי" and shows a small
+           ✕ in the corner instead (tapping outside the card or
+           pressing Escape also closes). Either way the id is stored
+           as seen, so the message still shows only once.
            A missing file, a load error, "active": false, or an id
            the user already saw shows nothing and never blocks the
            app. Title/body are inserted as plain text, never HTML.
@@ -1763,11 +1795,14 @@
         var titleEl = document.getElementById("announcementTitle");
         var textEl = document.getElementById("announcementText");
         var acceptButton = document.getElementById("announcementAccept");
+        var closeButton = document.getElementById("announcementClose");
+        var card = document.getElementById("announcementCard");
         var disclaimerBackdrop = document.getElementById("disclaimerBackdrop");
         var disclaimerAccept = document.getElementById("disclaimerAccept");
         var page = document.querySelector(".wrap");
         var pending = null; // announcement waiting for the disclaimer
         var currentId = null;
+        var currentShowAck = true;
 
         function disclaimerBlocking() {
           if (disclaimerBackdrop && !disclaimerBackdrop.hidden) return true;
@@ -1777,16 +1812,21 @@
 
         function showAnnouncement(item) {
           currentId = item.id;
+          currentShowAck = item.showAck !== false;
           titleEl.textContent = item.title || "הודעה";
           textEl.textContent = item.body;
           textEl.hidden = !item.body;
+          acceptButton.hidden = !currentShowAck;
+          closeButton.hidden = currentShowAck;
+          card.classList.toggle("no-ack", !currentShowAck);
           backdrop.hidden = false;
           document.body.classList.add("announcement-open");
           if (page) {
             page.inert = true;
             page.setAttribute("aria-hidden", "true");
           }
-          acceptButton.focus({ preventScroll: true });
+          (currentShowAck ? acceptButton : closeButton)
+            .focus({ preventScroll: true });
         }
 
         function tryShow() {
@@ -1806,7 +1846,7 @@
           }
         }
 
-        acceptButton.addEventListener("click", function () {
+        function dismissAnnouncement() {
           if (currentId !== null) {
             try {
               localStorage.setItem(SEEN_KEY, currentId);
@@ -1815,24 +1855,35 @@
           currentId = null;
           hideAnnouncement();
           acceptButton.blur();
-        });
+          closeButton.blur();
+        }
 
-        // Like the disclaimer, only the button dismisses it, so an
-        // accidental tap outside does not lose the message for good.
+        acceptButton.addEventListener("click", dismissAnnouncement);
+        closeButton.addEventListener("click", dismissAnnouncement);
+
+        // With "הבנתי" (showAck true/missing), like the disclaimer,
+        // only that button dismisses it, so an accidental tap
+        // outside does not lose the message for good. Without it
+        // (showAck false) the ✕, a tap outside, or Escape closes.
         document.addEventListener("keydown", function (ev) {
           if (backdrop.hidden) return;
           if (disclaimerBackdrop && !disclaimerBackdrop.hidden) return;
           if (ev.key === "Tab") {
             ev.preventDefault();
-            acceptButton.focus({ preventScroll: true });
+            (currentShowAck ? acceptButton : closeButton)
+              .focus({ preventScroll: true });
           } else if (ev.key === "Escape") {
             ev.preventDefault();
+            if (!currentShowAck) dismissAnnouncement();
           }
         });
         backdrop.addEventListener("click", function (ev) {
-          if (ev.target === backdrop) {
-            ev.preventDefault();
+          if (ev.target !== backdrop) return;
+          ev.preventDefault();
+          if (currentShowAck) {
             acceptButton.focus({ preventScroll: true });
+          } else {
+            dismissAnnouncement();
           }
         });
 
@@ -1870,7 +1921,10 @@
           try {
             if (localStorage.getItem(SEEN_KEY) === id) return;
           } catch (e) { /* storage unavailable: show it this entry */ }
-          pending = { id: id, title: title, body: body };
+          pending = {
+            id: id, title: title, body: body,
+            showAck: data.showAck !== false
+          };
           tryShow();
         }
 
