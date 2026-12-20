@@ -6771,7 +6771,10 @@
         var m = /כביש\s*0*(\d+[א-ת]?)/.exec(s);
         if (m) return m[1];
         if (/^\d+[א-ת]?$/.test(s)) return s.replace(/^0+(?=\d)/, "");
-        return s;
+        /* a bare road name ("כביש החוף") carries no number: leave
+           the road open for the caller instead of printing it as
+           "כביש כביש החוף" */
+        return null;
       }
       function stoneLayerRoad(name) {
         var n = String(name || "");
@@ -6835,22 +6838,241 @@
                               ["distance", "מרחק"], true);
         }
         if (d != null && isFinite(Number(d))) {
-          /* the service's distance is in projected units, ~18% long
-             at this latitude */
-          return Number(d) * 0.85;
+          /* getLayerData is queried with an ITM point and a radius
+             in meters, and its distance comes back in meters too */
+          return Number(d);
         }
         return Infinity;
+      }
+      /* Field extraction from a GovMap entity, whatever shape the
+         channel used. Field report 2026-12-20 (tap on the road-2
+         stones at מחלף גשר השלום): getLayerData DID answer entities
+         (netiveyayalon r1000 entities=2, milestones r3000
+         entities=4) with entity keys "Fields/distance", yet zero
+         parsed — Fields there is not the flat {name: value} object
+         the old parser assumed (an array Fields was taken as the
+         field map itself, so its indices became the "field names"
+         and no road/km ever matched). Accept every shape: Fields /
+         fields / attributes / properties as a flat object, as an
+         array of {fieldName, fieldValue} (any casing of the keys,
+         or name/value, key/val, label/text), as [name, value]
+         pairs, as "name: value" strings, as single-key objects, as
+         nested {value: ...} wrappers, and as a bare value array
+         zipped with the group's field names / fieldsMapping. */
+      function govmapPickKey(obj, candidates) {
+        var lower = {};
+        for (var k in obj) {
+          if (Object.prototype.hasOwnProperty.call(obj, k)) {
+            lower[String(k).toLowerCase()] = k;
+          }
+        }
+        for (var i = 0; i < candidates.length; i++) {
+          if (lower[candidates[i]] != null) return lower[candidates[i]];
+        }
+        return null;
+      }
+      function govmapUnwrapValue(v) {
+        if (v == null || typeof v !== "object") return v;
+        if (Array.isArray(v)) {
+          for (var i = 0; i < v.length; i++) {
+            var u = govmapUnwrapValue(v[i]);
+            if (u != null && typeof u !== "object" && u !== "") return u;
+          }
+          return null;
+        }
+        var vk = govmapPickKey(v, ["fieldvalue", "value", "val",
+                                   "text", "label", "displayvalue"]);
+        if (vk != null) return govmapUnwrapValue(v[vk]);
+        return v; /* still an object: caller recurses into it */
+      }
+      function govmapCollectFields(source, fields, depth) {
+        if (source == null || depth > 5) return;
+        if (typeof source === "string") {
+          var t = source.trim();
+          if ((t.charAt(0) === "{" || t.charAt(0) === "[") &&
+              t.length > 2) {
+            try {
+              govmapCollectFields(JSON.parse(t), fields, depth + 1);
+              return;
+            } catch (e) { /* not JSON: fall through to k: v parsing */ }
+          }
+          t.split(/[;\n|]+/).forEach(function (seg) {
+            var m = /^\s*([^:=]{1,60}?)\s*[:=]\s*(.+?)\s*$/.exec(seg);
+            if (m) fields[m[1].trim()] = m[2].trim();
+          });
+          return;
+        }
+        if (Array.isArray(source)) {
+          source.forEach(function (item, i) {
+            if (item == null) return;
+            if (Array.isArray(item)) {
+              if (item.length >= 2 &&
+                  typeof item[0] !== "object") {
+                fields[String(item[0])] = govmapUnwrapValue(item[1]);
+              } else {
+                govmapCollectFields(item, fields, depth + 1);
+              }
+            } else if (typeof item === "object") {
+              var nk = govmapPickKey(item,
+                ["fieldname", "name", "key", "field", "label",
+                 "title", "caption"]);
+              var vk = govmapPickKey(item,
+                ["fieldvalue", "value", "val", "text",
+                 "displayvalue", "content"]);
+              if (nk != null && typeof item[nk] !== "object") {
+                if (vk != null) {
+                  fields[String(item[nk])] =
+                    govmapUnwrapValue(item[vk]);
+                } else {
+                  /* {fieldName: "אבן ק\"מ", <something>: 43} */
+                  for (var k in item) {
+                    if (k !== nk &&
+                        Object.prototype.hasOwnProperty.call(item, k)) {
+                      fields[String(item[nk])] =
+                        govmapUnwrapValue(item[k]);
+                      break;
+                    }
+                  }
+                }
+              } else {
+                govmapCollectFields(item, fields, depth + 1);
+              }
+            } else {
+              /* bare value: keep it addressable for the value scans
+                 (and zipped with field names by the caller) */
+              if (fields["_v" + i] == null) fields["_v" + i] = item;
+              if (typeof item === "string" && /[:=]/.test(item)) {
+                govmapCollectFields(item, fields, depth + 1);
+              }
+            }
+          });
+          return;
+        }
+        if (typeof source === "object") {
+          var nk2 = govmapPickKey(source,
+            ["fieldname", "name", "key", "field", "label"]);
+          var vk2 = govmapPickKey(source,
+            ["fieldvalue", "value", "val", "text", "displayvalue"]);
+          if (nk2 != null && vk2 != null &&
+              Object.keys(source).length <= 4 &&
+              typeof source[nk2] !== "object") {
+            fields[String(source[nk2])] =
+              govmapUnwrapValue(source[vk2]);
+            return;
+          }
+          for (var name in source) {
+            if (!Object.prototype.hasOwnProperty.call(source, name)) {
+              continue;
+            }
+            var low = String(name).toLowerCase();
+            if (low === "geometry" || low === "geom" ||
+                low === "centroid" || low === "bbox" ||
+                low === "extent" || low === "coordinates") continue;
+            var v = source[name];
+            if (low === "fields" || low === "attributes" ||
+                low === "properties" || low === "data" ||
+                low === "values" || low === "entity") {
+              govmapCollectFields(v, fields, depth + 1);
+              continue;
+            }
+            /* a {fieldName, fieldValue} pair nested under an
+               index/key keeps its own name, not the outer key */
+            if (v && typeof v === "object" && !Array.isArray(v)) {
+              var pnk = govmapPickKey(v,
+                ["fieldname", "name", "key", "field", "label"]);
+              var pvk = govmapPickKey(v,
+                ["fieldvalue", "value", "val", "text",
+                 "displayvalue"]);
+              if (pnk != null && pvk != null &&
+                  typeof v[pnk] !== "object") {
+                fields[String(v[pnk])] = govmapUnwrapValue(v[pvk]);
+                continue;
+              }
+            }
+            var u = govmapUnwrapValue(v);
+            if (u != null && typeof u === "object") {
+              govmapCollectFields(u, fields, depth + 1);
+            } else if (u != null && u !== "") {
+              fields[name] = u;
+            }
+          }
+        }
+      }
+      function govmapEntityFields(ent, group) {
+        var fields = {};
+        if (!ent || typeof ent !== "object") return fields;
+        /* a bare value array (Fields: [2, 43, "NB"]) only means
+           something zipped with the group's field names, in order */
+        var nameLists = [];
+        if (group && typeof group === "object") {
+          [group.fields, group.Fields, group.fieldNames,
+           group.fieldnames].forEach(function (list) {
+            if (Array.isArray(list) && list.length) {
+              nameLists.push(list.map(function (f) {
+                return f && typeof f === "object"
+                  ? String(f.fieldName || f.name || f.key || "")
+                  : String(f);
+              }));
+            }
+          });
+          if (group.fieldsMapping &&
+              typeof group.fieldsMapping === "object") {
+            nameLists.push(Object.keys(group.fieldsMapping));
+            nameLists.push(Object.keys(group.fieldsMapping).map(
+              function (k) { return String(group.fieldsMapping[k]); }));
+          }
+        }
+        [ent.Fields, ent.fields, ent.values, ent.Values]
+          .forEach(function (arr) {
+            if (!Array.isArray(arr) || !arr.length) return;
+            var bare = arr.every(function (item) {
+              return item == null || typeof item !== "object";
+            });
+            if (!bare) return;
+            nameLists.forEach(function (names) {
+              if (names.length !== arr.length) return;
+              names.forEach(function (n, i) {
+                if (n && arr[i] != null && fields[n] == null) {
+                  fields[n] = arr[i];
+                }
+              });
+            });
+          });
+        govmapCollectFields(ent, fields, 0);
+        /* fieldsMapping may run either way (internal id -> Hebrew
+           display name or the reverse): keep the original key and
+           add its counterpart, so matching works under both */
+        if (group && group.fieldsMapping &&
+            typeof group.fieldsMapping === "object") {
+          var mapping = group.fieldsMapping, extra = {};
+          for (var fk in fields) {
+            if (!Object.prototype.hasOwnProperty.call(fields, fk)) {
+              continue;
+            }
+            if (mapping[fk] != null && fields[mapping[fk]] == null) {
+              extra[mapping[fk]] = fields[fk];
+            }
+            for (var mk in mapping) {
+              if (String(mapping[mk]) === fk &&
+                  fields[mk] == null) {
+                extra[mk] = fields[fk];
+              }
+            }
+          }
+          for (var ek in extra) fields[ek] = extra[ek];
+        }
+        return fields;
       }
       function parseClickedStones(resp, layerName, click) {
         var out = [];
         /* Response shapes across GovMap's channels: getLayerData
-           answers a flat entity list in data; identifyByXYAndLayer
-           answers data[] of {name, entities}; the REST catalog
-           answers data[] of {name, entities} with fields[] of
-           {fieldName, fieldValue}; ArcGIS-style identify answers
-           results[] with attributes and geometry. Accept them all —
-           a shape this parser does not recognize must not read as
-           "no stone near the tap". */
+           answers data[] of {name, entities} whose entities carry
+           Fields + distance (field report 2026-12-20);
+           identifyByXYAndLayer answers the same grouping; the REST
+           catalog answers fields[] of {fieldName, fieldValue};
+           ArcGIS-style identify answers results[] with attributes
+           and geometry. Accept them all — a shape this parser does
+           not recognize must not read as "no stone near the tap". */
         var root = resp && resp.data !== undefined ? resp.data : resp;
         var groups;
         if (Array.isArray(root)) groups = root;
@@ -6863,77 +7085,89 @@
           if (!group) return;
           /* the layer we asked for wins over a group's own name,
              which on a flat entity list is the entity's name */
-          var name = layerName || group.name || group.layerName;
+          var name = layerName || group.name || group.layerName ||
+            group.LayerName;
           var entities = Array.isArray(group.entities)
             ? group.entities : [group];
+          var isStoneLayer = !!layerName ||
+            /milestone|road6|netivey|kmstone|אבני|173|200708|200709/
+              .test(String(name || ""));
           entities.forEach(function (ent) {
-            if (!ent) return;
-            var fields = {};
-            if (Array.isArray(ent.fields)) {
-              ent.fields.forEach(function (f) {
-                if (!f) return;
-                var fn = f.fieldName != null ? f.fieldName
-                  : f.name != null ? f.name : f.key;
-                if (fn != null) {
-                  fields[fn] = f.fieldValue !== undefined
-                    ? f.fieldValue : f.value;
-                }
-              });
-            } else if (ent.fields && typeof ent.fields === "object") {
-              fields = ent.fields;
-            } else if (ent.Fields && typeof ent.Fields === "object") {
-              fields = ent.Fields;
-            } else if (ent.attributes &&
-                       typeof ent.attributes === "object") {
-              fields = ent.attributes;
-            } else if (ent.properties &&
-                       typeof ent.properties === "object") {
-              fields = ent.properties;
-            } else {
-              fields = ent; /* road/km as direct properties */
-            }
-            /* fields may arrive under their internal English ids
-               (roadnum / insign_num / even_km / direction, per the
-               layers' fieldsMapping) instead of the Hebrew display
-               names — translate through the group's mapping when
-               present, and match the ids directly below as well */
-            if (group.fieldsMapping &&
-                typeof group.fieldsMapping === "object") {
-              var mapped = {};
-              for (var fk in fields) {
-                if (Object.prototype.hasOwnProperty.call(fields, fk)) {
-                  mapped[group.fieldsMapping[fk] || fk] = fields[fk];
-                }
-              }
-              fields = mapped;
-            }
+            if (!ent || typeof ent !== "object") return;
+            var fields = govmapEntityFields(ent, group);
             var road = stoneRoadText(stoneFieldFuzzy(fields,
               ['מספר כביש', 'כביש', 'roadnum', 'road_num',
-               'road_number', 'road', 'route'],
+               'roadnumber', 'road_number', 'road_no', 'roadid',
+               'road_id', 'road', 'route', 'route_num', 'highway',
+               'מס_כביש', 'מספר_כביש'],
               ['מספרכביש', 'כביש', 'road', 'route'], true));
             if (road == null) road = stoneLayerRoad(name);
             var km = stoneNumber(stoneFieldFuzzy(fields,
-              ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'insign_num',
-               'even_km', 'km', 'km_num', 'milestone'],
-              ['אבן', 'קמ', 'km', 'milestone', 'insign'], true));
+              ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'מספר אבן',
+               'insign_num', 'insignnum', 'insign', 'even_km',
+               'odd_km', 'km', 'km_num', 'kmnum', 'km_number',
+               'milestone', 'milestone_num', 'stone', 'stone_num',
+               'kmstone', 'אבן_קמ'],
+              ['אבן', 'קמ', 'km', 'milestone', 'insign', 'stone'],
+              true));
+            if (!(km > 0 && km <= 1000)) km = NaN;
             var dir = stoneFieldFuzzy(fields,
-              ['כיוון', 'direction', 'dir'], ['כיוון', 'direction'],
-              false);
-            if (road == null || isNaN(km)) {
-              /* last resort: identify-style entities that carry the
-                 stone only as a title, e.g. "אבן ק״מ 35" */
-              var text = [ent.title, ent.name, ent.label,
-                          ent.description]
-                .filter(function (s) { return s; }).join(" ");
-              if (road == null) {
-                var rm = /כביש\s*0*(\d+[א-ת]?)/.exec(text);
-                if (rm) road = rm[1];
+              ['כיוון', 'כיוון נסיעה', 'direction', 'dir', 'צד',
+               'מסלול', 'side', 'carriageway'],
+              ['כיוון', 'direction', 'carriageway'], false);
+            /* scan every value as text: a stone may be carried only
+               as a title/label ("אבן ק״מ 35 · כביש 2 · NB") or under
+               a field name none of the lists above know */
+            var textParts = [ent.title, ent.name, ent.label,
+                             ent.description];
+            for (var fn in fields) {
+              if (Object.prototype.hasOwnProperty.call(fields, fn) &&
+                  fields[fn] != null &&
+                  typeof fields[fn] !== "object") {
+                textParts.push(String(fields[fn]));
               }
-              if (isNaN(km)) {
-                var kmMatch = /(?:אבן\s*)?ק["״]?מ\s*(\d+(?:\.\d+)?)/
+            }
+            var text = textParts.filter(function (t) {
+              return t;
+            }).join(" | ");
+            if (road == null) {
+              var rm = /כביש\s*0*(\d+[א-ת]?)/.exec(text);
+              if (rm) road = rm[1];
+            }
+            if (isNaN(km)) {
+              var kmMatch =
+                /(?:אבן\s*)?ק["״']?מ\s*[:\-]?\s*(\d+(?:\.\d+)?)/
                   .exec(text);
-                if (kmMatch) km = parseFloat(kmMatch[1]);
+              if (kmMatch) km = parseFloat(kmMatch[1]);
+            }
+            if (dir == null || !String(dir).trim()) {
+              var dm = /\b(NB|SB|EB|WB)\b/.exec(text) ||
+                /(צפונה|דרומה|מזרחה|מערבה)/.exec(text);
+              if (dm) dir = dm[1];
+            }
+            if (isNaN(km) && isStoneLayer) {
+              /* last resort on a layer we asked for by name: the
+                 one plausible bare number left once ids, distances,
+                 coordinates and the road number are excluded is
+                 the stone's km (bare value arrays land here too) */
+              var cands = [];
+              for (var cn in fields) {
+                if (!Object.prototype.hasOwnProperty.call(fields, cn)) {
+                  continue;
+                }
+                if (/id|object|distance|מרחק|coord|lon|lat|road|כביש|year|שנה|code|קוד|type|סוג|status|_v\d+$/.test(
+                      String(cn).toLowerCase()) &&
+                    !/^_v\d+$/.test(cn)) continue;
+                var cv = fields[cn];
+                if (typeof cv === "string" &&
+                    !/^\s*-?\d+(?:\.\d+)?\s*$/.test(cv)) continue;
+                var num = Number(cv);
+                if (isFinite(num) && num > 0 && num <= 600 &&
+                    String(num) !== String(road)) {
+                  cands.push(num);
+                }
               }
+              if (cands.length) km = cands[0];
             }
             /* a stone with no road number (נתיבי איילון layer) is
                still a stone — dropping it here is what read as
@@ -7023,20 +7257,35 @@
         }
         var data = resp.data !== undefined ? resp.data : resp;
         if (Array.isArray(data)) {
-          var ents = 0, fields = [];
+          var ents = 0, fields = [], sample = null, groupKeys = [];
           data.forEach(function (g) {
             if (g && Array.isArray(g.entities)) {
               ents += g.entities.length;
+              if (!groupKeys.length) {
+                groupKeys = Object.keys(g).slice(0, 8);
+              }
               var e0 = g.entities[0];
-              if (e0 && Array.isArray(e0.fields)) {
-                e0.fields.forEach(function (f) {
-                  if (f && f.fieldName) fields.push(f.fieldName);
+              if (e0 && !sample) sample = e0;
+              var rawFields = e0 && (e0.Fields != null
+                ? e0.Fields : e0.fields);
+              if (Array.isArray(rawFields)) {
+                rawFields.forEach(function (f) {
+                  if (f && typeof f === "object") {
+                    fields.push(f.fieldName || f.name || f.key ||
+                                Object.keys(f).slice(0, 3).join("+"));
+                  } else if (f != null) {
+                    fields.push(String(f).slice(0, 20));
+                  }
                 });
+              } else if (rawFields && typeof rawFields === "object") {
+                fields = fields.concat(
+                  Object.keys(rawFields).slice(0, 8));
               } else if (e0 && typeof e0 === "object") {
                 fields = fields.concat(Object.keys(e0).slice(0, 8));
               }
             } else if (g && typeof g === "object") {
               ents++;
+              if (!sample) sample = g;
               if (!fields.length) {
                 fields = Object.keys(g).slice(0, 8);
               }
@@ -7044,7 +7293,18 @@
           });
           parts.push("data[" + data.length + "] entities=" + ents);
           if (fields.length) {
-            parts.push("fields=" + fields.slice(0, 6).join("/"));
+            parts.push("fields=" + fields.slice(0, 8).join("/"));
+          }
+          /* entities came back but none parsed: show one raw entity
+             (once per tap) so the exact Fields shape is visible in
+             the field instead of another round of guessing */
+          if (ents > 0 && !parsed && sample &&
+              !govmapState.sampleDiagDone) {
+            govmapState.sampleDiagDone = true;
+            var raw = "";
+            try { raw = JSON.stringify(sample); } catch (e) {}
+            parts.push("groupKeys=" + groupKeys.join(",") +
+              " sample=" + String(raw).slice(0, 600));
           }
         } else if (data && typeof data === "object") {
           parts.push("keys=" + Object.keys(data).slice(0, 6).join(","));
@@ -7055,6 +7315,7 @@
         return parts.join(" ");
       }
       function queryClickedStones(click) {
+        govmapState.sampleDiagDone = false;
         var diag = ["click ITM " + Math.round(click.x) + "," +
                     Math.round(click.y)];
         var settle = function (call) {
@@ -7333,7 +7594,7 @@
             near = sorted.slice();
           }
           if (near.length > 1) {
-            showClickedStoneChoices(near.slice(0, 4), diag);
+            showClickedStoneChoices(near.slice(0, 4), "");
             return;
           }
           showClickedStone(stoneLabel(best),
@@ -7342,7 +7603,7 @@
               : best.dist > 75
                 ? "האבן הקרובה ביותר ללחיצה — כ־" +
                   stoneDistText(best.dist) + " ממנה"
-                : "נבחרה ידנית מהמפה", diag);
+                : "נבחרה ידנית מהמפה", "");
           });
         }).catch(function (err) {
           if (seq !== govmapState.clickSeq) return;
@@ -8159,13 +8420,18 @@
           if (!roadInfo.stone) ensureKm();
         }
         function stoneFromFields(fields, layerName, dist) {
-          var road = fields['מספר כביש'];
+          var road = stoneRoadText(stoneFieldFuzzy(fields,
+            ['מספר כביש', 'כביש', 'roadnum', 'road_num', 'road',
+             'route'],
+            ['מספרכביש', 'כביש', 'road', 'route'], true));
           /* נתיבי איילון stones (roads 2/20) carry no road number;
              leave it open — applyStone attributes the nearest one
              to the current road instead of guessing road 20 */
           if (road == null && layerName === "road6_kmstone") road = "6";
-          var km = parseFloat(fields['אבן ק"מ'] != null
-            ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
+          var km = stoneNumber(stoneFieldFuzzy(fields,
+            ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'insign_num',
+             'even_km', 'km', 'milestone'],
+            ['אבן', 'קמ', 'km', 'milestone', 'insign'], true));
           if (isNaN(km) || dist == null || isNaN(dist)) return null;
           return { road: road == null ? null : String(road),
                    km: km, dist: dist };
@@ -8174,10 +8440,7 @@
           var out = [];
           ((data && data.data) || []).forEach(function (layer) {
             (layer.entities || []).forEach(function (ent) {
-              var fields = {};
-              (ent.fields || []).forEach(function (f) {
-                fields[f.fieldName] = f.fieldValue;
-              });
+              var fields = govmapEntityFields(ent, layer);
               var dist = null;
               if (ent.centroid && ent.centroid.length >= 2) {
                 /* centroid is EPSG:3857; convert back for a true
