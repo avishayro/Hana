@@ -1366,6 +1366,55 @@
       .loc-stone-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
       .loc-stone-note { margin-top: 2px; font-size: .98rem; font-weight: 700; color: var(--accent); }
       .loc-stone-note:empty { display: none; }
+      .loc-stone-choices {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      @media (max-width: 480px) { .loc-stone-choices { grid-template-columns: 1fr; } }
+      .loc-stone-choices[hidden] { display: none; }
+      .loc-stone-choice {
+        min-height: 56px;
+        padding: 10px 12px;
+        border: 1.5px solid var(--line);
+        border-radius: 10px;
+        background: var(--surface);
+        color: var(--ink);
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+      .loc-stone-choice-label {
+        display: block;
+        font-size: 1.18rem;
+        font-weight: 800;
+        line-height: 1.3;
+        font-variant-numeric: tabular-nums;
+      }
+      .loc-stone-choice-sub {
+        display: block;
+        margin-top: 1px;
+        font-size: .9rem;
+        font-weight: 700;
+        color: var(--ink-2);
+        font-variant-numeric: tabular-nums;
+      }
+      /* the stone nearest the tap is marked, not auto-chosen: on a
+         divided road (כביש 2) the two carriageways' stones stand
+         side by side and only the user knows which direction fits */
+      .loc-stone-choice.is-nearest {
+        border-color: var(--accent);
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      .loc-stone-choice.is-nearest .loc-stone-choice-sub { color: var(--accent); }
+      .loc-stone-choice.is-selected {
+        background: var(--navy);
+        border-color: var(--navy);
+        color: var(--navy-ink);
+        box-shadow: none;
+      }
+      .loc-stone-choice.is-selected .loc-stone-choice-sub { color: var(--navy-ink); }
       .loc-privacy { margin: 14px 2px 0; font-size: .92rem; color: var(--ink-2); line-height: 1.45; }
 
       footer.source {
@@ -1552,10 +1601,11 @@
           <div class="loc-govmap" id="locGovmapWrap" hidden>
             <div class="loc-stone" id="locStone" role="status" aria-live="polite" hidden>
               <div class="loc-stone-value" id="locStoneValue"></div>
+              <div class="loc-stone-choices" id="locStoneChoices" hidden></div>
               <div class="loc-stone-note" id="locStoneNote"></div>
             </div>
             <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
-            <p class="loc-govmap-hint">לחיצה על המפה תציג את אבן הק״מ הקרובה ביותר ללחיצה</p>
+            <p class="loc-govmap-hint">לחיצה על המפה תציג את אבני הק״מ הקרובות ללחיצה — אם יש כמה, בוחרים את המתאימה</p>
           </div>
           <p class="loc-govmap-status" id="govmapStatus" role="status" aria-live="polite" hidden></p>
           <a class="loc-map-btn" id="locGovmapLink" href="https://www.govmap.gov.il/" target="_blank" rel="noopener">
@@ -6285,6 +6335,7 @@
         govmapLink: document.getElementById("locGovmapLink"),
         stone: document.getElementById("locStone"),
         stoneValue: document.getElementById("locStoneValue"),
+        stoneChoices: document.getElementById("locStoneChoices"),
         stoneNote: document.getElementById("locStoneNote")
       };
       var locState = { tried: false, busy: false, seq: 0 };
@@ -6408,8 +6459,10 @@
          The click event carries the ITM point (mapPoint, wkid 2039);
          the three km-stone layers are queried around it through the
          embedded map (getLayerData, same channel as the automatic
-         nearest-stone lookup) and the nearest stone's road and km
-         number are shown in the strip under the map. Registered both
+         nearest-stone lookup) and the stones near the tap are shown
+         in the strip above the map — one stone directly, several
+         (e.g. both carriageways of כביש 2) as choices with the
+         nearest to the tap marked. Registered both
          as createMap's onClick and via govmap.onEvent(CLICK, mapDivId)
          in onLoad — the mapDivId matters: the API wrapper filters
          events by it, so registering without it (as before) silently
@@ -6468,6 +6521,10 @@
       function showClickedStone(value, note) {
         locEls.stoneValue.textContent = value;
         locEls.stoneNote.textContent = note || "";
+        /* a plain message (checking / not found / one stone) replaces
+           any choice buttons from the previous tap */
+        locEls.stoneChoices.innerHTML = "";
+        locEls.stoneChoices.hidden = true;
         var wasHidden = locEls.stone.hidden;
         locEls.stone.hidden = false;
         /* the strip sits above the map; if the map was scrolled so
@@ -6483,6 +6540,63 @@
       function hideClickedStone() {
         locEls.stone.hidden = true;
         govmapState.clickSeq++; // a lookup in flight no longer renders
+      }
+      function stoneKmText(km) {
+        return Math.abs(km - Math.round(km)) < 0.05
+          ? String(Math.round(km)) : km.toFixed(1);
+      }
+      function stoneLabel(st) {
+        return "כביש " + st.road + " · אבן ק״מ " + stoneKmText(st.km);
+      }
+      function stoneDistText(dist) {
+        return dist >= 950
+          ? (dist / 1000).toFixed(1) + " ק״מ"
+          : Math.max(10, Math.round(dist / 10) * 10) + " מ׳";
+      }
+      /* Several stones near one tap — on a divided road like כביש 2
+         the two carriageways' stones stand side by side, so picking
+         the nearest automatically often names the wrong direction's
+         stone. Show them all in the strip above the map, nearest to
+         the tap first and marked, and let the user choose; tapping a
+         choice puts it in the headline and keeps the buttons up so
+         the choice can be switched. */
+      function showClickedStoneChoices(candidates) {
+        showClickedStone(
+          "נמצאו " + candidates.length + " אבני ק״מ ליד הלחיצה",
+          "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון");
+        var box = locEls.stoneChoices;
+        box.innerHTML = "";
+        candidates.forEach(function (st, i) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "loc-stone-choice" + (i === 0 ? " is-nearest" : "");
+          btn.setAttribute("aria-pressed", "false");
+          var label = document.createElement("span");
+          label.className = "loc-stone-choice-label";
+          label.textContent = stoneLabel(st);
+          btn.appendChild(label);
+          var sub = document.createElement("span");
+          sub.className = "loc-stone-choice-sub";
+          sub.textContent = (i === 0 ? "הקרובה ביותר ללחיצה" : "") +
+            (isFinite(st.dist)
+              ? (i === 0 ? " · " : "") + "כ־" + stoneDistText(st.dist) +
+                " מהלחיצה"
+              : "");
+          if (sub.textContent) btn.appendChild(sub);
+          btn.addEventListener("click", function () {
+            var all = box.querySelectorAll(".loc-stone-choice");
+            for (var j = 0; j < all.length; j++) {
+              all[j].classList.remove("is-selected");
+              all[j].setAttribute("aria-pressed", "false");
+            }
+            btn.classList.add("is-selected");
+            btn.setAttribute("aria-pressed", "true");
+            locEls.stoneValue.textContent = stoneLabel(st);
+            locEls.stoneNote.textContent = "נבחרה ידנית מהמפה";
+          });
+          box.appendChild(btn);
+        });
+        box.hidden = false;
       }
       /* field names arrive with either quote style (אבן ק"מ / אבן ק״מ)
          and sometimes extra spaces: match on a normalized name */
@@ -6548,10 +6662,14 @@
         if (/road6|200709|כביש 6/.test(n)) return "6";
         return null;
       }
-      function clickedStoneDistance(ent, click) {
+      function clickedStoneDistance(ent, click, fields) {
         /* the stone's own point arrives as centroid [x, y] (REST /
            getLayerData), geometry {x, y} (identify) or coordinates;
-           in ITM, EPSG:3857 or lon/lat depending on the channel */
+           in ITM, EPSG:3857 or lon/lat depending on the channel.
+           Some channels carry it only as plain x/y properties on the
+           entity or in its fields — without it the distance is
+           unknown and two side-by-side stones cannot be ranked by
+           closeness to the tap at all. */
         var c = ent.centroid || ent.geometry || ent.point ||
                 ent.location || ent.coordinates;
         var cx = NaN, cy = NaN;
@@ -6563,6 +6681,18 @@
           } else {
             cx = Number(c.x); cy = Number(c.y);
           }
+        }
+        if (!isFinite(cx) || !isFinite(cy)) {
+          cx = Number(ent.x != null ? ent.x : ent.X);
+          cy = Number(ent.y != null ? ent.y : ent.Y);
+        }
+        if ((!isFinite(cx) || !isFinite(cy)) && fields) {
+          cx = Number(stoneFieldFuzzy(fields,
+            ["x", "X", "קואורדינטה X", "lon", "longitude"],
+            ["coordx", "longitude"], true));
+          cy = Number(stoneFieldFuzzy(fields,
+            ["y", "Y", "קואורדינטה Y", "lat", "latitude"],
+            ["coordy", "latitude"], true));
         }
         var pt = govmapNormalizePoint(cx, cy);
         if (pt) {
@@ -6657,7 +6787,7 @@
             out.push({
               road: road,
               km: km,
-              dist: clickedStoneDistance(ent, click)
+              dist: clickedStoneDistance(ent, click, fields)
             });
           });
         });
@@ -6778,26 +6908,56 @@
         });
         queryClickedStones(click).then(function (stones) {
           if (seq !== govmapState.clickSeq) return;
-          var best = null;
+          /* The same stone answers several of the parallel queries
+             (two radii, sometimes two channels) — collapse duplicates
+             by road+km, keeping the copy with the most precise
+             distance to the tap, then rank by that distance. Two
+             distinct stones with the same road+km (the two
+             carriageways) read identically, so one entry is enough. */
+          var byKey = {};
           stones.forEach(function (st) {
-            if (!best || st.dist < best.dist) best = st;
+            var k = st.road + "|" + stoneKmText(st.km);
+            if (!byKey[k] || st.dist < byKey[k].dist) byKey[k] = st;
           });
+          var sorted = Object.keys(byKey).map(function (k) {
+            return byKey[k];
+          }).sort(function (a, b) {
+            if (a.dist !== b.dist) return a.dist - b.dist;
+            if (a.road !== b.road) return a.road < b.road ? -1 : 1;
+            return a.km - b.km;
+          });
+          var best = sorted[0];
           if (!best) {
             /* only after the 8 km stage came back empty too */
             showClickedStone("לא נמצאה אבן ק״מ בסביבת הלחיצה",
               "נסו ללחוץ קרוב יותר לכביש ממוספר");
             return;
           }
-          var kmText = Math.abs(best.km - Math.round(best.km)) < 0.05
-            ? String(Math.round(best.km)) : best.km.toFixed(1);
-          var distText = best.dist >= 950
-            ? (best.dist / 1000).toFixed(1) + " ק״מ"
-            : Math.max(10, Math.round(best.dist / 10) * 10) + " מ׳";
-          showClickedStone("כביש " + best.road + " · אבן ק״מ " + kmText,
+          /* Stones close to the tap alongside the nearest one: on a
+             divided road (כביש 2) the opposite carriageway's stone
+             stands a few dozen metres away, well inside this window,
+             while the next stone along the road is ~1 km farther and
+             stays out. When several qualify — or when no distance
+             could be measured and they cannot be ranked — offer them
+             all for choice instead of silently picking one. */
+          var near;
+          if (isFinite(best.dist)) {
+            near = sorted.filter(function (st) {
+              return isFinite(st.dist) && st.dist <= best.dist + 250;
+            });
+          } else {
+            near = sorted.slice();
+          }
+          if (near.length > 1) {
+            showClickedStoneChoices(near.slice(0, 4));
+            return;
+          }
+          showClickedStone(stoneLabel(best),
             !isFinite(best.dist)
               ? "האבן הקרובה ביותר ללחיצה"
               : best.dist > 75
-                ? "האבן הקרובה ביותר ללחיצה — כ־" + distText + " ממנה"
+                ? "האבן הקרובה ביותר ללחיצה — כ־" +
+                  stoneDistText(best.dist) + " ממנה"
                 : "נבחרה ידנית מהמפה");
         }).catch(function () {
           if (seq !== govmapState.clickSeq) return;
