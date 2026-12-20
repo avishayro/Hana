@@ -1555,7 +1555,7 @@
               <div class="loc-stone-note" id="locStoneNote"></div>
             </div>
             <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
-            <p class="loc-govmap-hint">לחיצה על אבן ק״מ במפה תציג את הכביש ומספר הק״מ</p>
+            <p class="loc-govmap-hint">לחיצה על המפה תציג את אבן הק״מ הקרובה ביותר ללחיצה</p>
           </div>
           <p class="loc-govmap-status" id="govmapStatus" role="status" aria-live="polite" hidden></p>
           <a class="loc-map-btn" id="locGovmapLink" href="https://www.govmap.gov.il/" target="_blank" rel="noopener">
@@ -6417,16 +6417,44 @@
          the dedupe below collapses a double report of the same tap
          into one lookup, and every tap updates the strip — checking,
          found, or not found — so a tap never looks ignored. */
-      function govmapPointFrom(p, depth) {
-        if (!p || typeof p !== "object" || depth > 4) return null;
-        var x = Number(p.x), y = Number(p.y);
-        /* ITM coordinates are hundreds of thousands of meters; a
-           lon/lat or screen-pixel pair could not be queried as-is */
-        if (isFinite(x) && isFinite(y) &&
-            Math.abs(x) > 10000 && Math.abs(y) > 10000 &&
+      /* Normalize a point from any GovMap payload to ITM. Click and
+         extent payloads have arrived in ITM, but other channels use
+         EPSG:3857 or lon/lat, and x/y occasionally arrive swapped —
+         querying the stone layers with the wrong grid finds nothing
+         (field report 2026-12-20: a tap on a road-2 stone at מחלף
+         גשר השלום answered "לא נמצאה אבן ק״מ"). Screen pixels fall
+         outside every range below and are rejected. */
+      function govmapNormalizePoint(x, y) {
+        if (!isFinite(x) || !isFinite(y)) return null;
+        if (Math.abs(x) > 1000000 && Math.abs(y) > 1000000) {
+          var lon = x / 6378137 * 180 / Math.PI;
+          var lat = (2 * Math.atan(Math.exp(y / 6378137)) -
+                     Math.PI / 2) * 180 / Math.PI;
+          if (lat > 29 && lat < 34 && lon > 34 && lon < 36.5) {
+            return wgs84ToItm(lat, lon);
+          }
+          return null;
+        }
+        if (Math.abs(x) <= 180 && Math.abs(y) <= 90) {
+          if (y > 29 && y < 34 && x > 34 && x < 36.5) {
+            return wgs84ToItm(y, x);
+          }
+          return null;
+        }
+        /* swapped ITM: x in the y range and y in the x range */
+        if (x > 350000 && x < 850000 && y > 100000 && y < 320000) {
+          return { x: y, y: x };
+        }
+        if (Math.abs(x) > 10000 && Math.abs(y) > 10000 &&
             Math.abs(x) < 1000000 && Math.abs(y) < 1000000) {
           return { x: x, y: y };
         }
+        return null;
+      }
+      function govmapPointFrom(p, depth) {
+        if (!p || typeof p !== "object" || depth > 4) return null;
+        var pt = govmapNormalizePoint(Number(p.x), Number(p.y));
+        if (pt) return pt;
         var keys = ["mapPoint", "point", "data", "geometry", "location"];
         for (var i = 0; i < keys.length; i++) {
           var found = govmapPointFrom(p[keys[i]], depth + 1);
@@ -6469,39 +6497,109 @@
         }
         return null;
       }
+      /* The milestones layer's field names are not identical across
+         GovMap's channels (REST, getLayerData, identify): exact
+         names first, then any field whose name contains a fragment
+         (כביש / אבן / קמ / road / km), preferring a value that looks
+         like the number being asked for. An entity dropped here for
+         a renamed field reads to the user as "no stone found" even
+         when the tap landed on the stone. */
+      function stoneFieldFuzzy(fields, exact, fragments, numeric) {
+        var i, v;
+        for (i = 0; i < exact.length; i++) {
+          v = stoneField(fields, exact[i]);
+          if (v != null && v !== "") return v;
+        }
+        var norm = function (s) {
+          return String(s).toLowerCase().replace(/[״"_\s-]/g, "");
+        };
+        var frags = fragments.map(norm), fallback = null;
+        for (var name in fields) {
+          if (!Object.prototype.hasOwnProperty.call(fields, name)) continue;
+          var n = norm(name), hit = false;
+          for (i = 0; i < frags.length; i++) {
+            if (n.indexOf(frags[i]) !== -1) { hit = true; break; }
+          }
+          if (!hit) continue;
+          v = fields[name];
+          if (v == null || v === "") continue;
+          if (!numeric || /\d/.test(String(v))) return v;
+          if (fallback == null) fallback = v;
+        }
+        return fallback;
+      }
+      function stoneNumber(v) {
+        if (v == null) return NaN;
+        var m = /-?\d+(?:\.\d+)?/.exec(String(v));
+        return m ? parseFloat(m[0]) : NaN;
+      }
+      function stoneRoadText(v) {
+        if (v == null) return null;
+        var s = String(v).trim();
+        if (!s) return null;
+        var m = /כביש\s*0*(\d+[א-ת]?)/.exec(s);
+        if (m) return m[1];
+        if (/^\d+[א-ת]?$/.test(s)) return s.replace(/^0+(?=\d)/, "");
+        return s;
+      }
+      function stoneLayerRoad(name) {
+        var n = String(name || "");
+        if (/netiveyayalon|200708|איילון/.test(n)) return "20";
+        if (/road6|200709|כביש 6/.test(n)) return "6";
+        return null;
+      }
       function clickedStoneDistance(ent, click) {
-        if (ent.centroid && ent.centroid.length >= 2) {
-          var cx = Number(ent.centroid[0]), cy = Number(ent.centroid[1]);
-          if (isFinite(cx) && isFinite(cy)) {
-            if (Math.abs(cx) > 1000000 || Math.abs(cy) > 1000000) {
-              /* centroid in EPSG:3857 (identify responses): convert
-                 back through lon/lat to ITM for a true distance */
-              var lon = cx / 6378137 * 180 / Math.PI;
-              var lat = (2 * Math.atan(Math.exp(cy / 6378137)) -
-                         Math.PI / 2) * 180 / Math.PI;
-              var itm = wgs84ToItm(lat, lon);
-              cx = itm.x; cy = itm.y;
-            }
-            var dx = cx - click.x, dy = cy - click.y;
-            return Math.sqrt(dx * dx + dy * dy);
+        /* the stone's own point arrives as centroid [x, y] (REST /
+           getLayerData), geometry {x, y} (identify) or coordinates;
+           in ITM, EPSG:3857 or lon/lat depending on the channel */
+        var c = ent.centroid || ent.geometry || ent.point ||
+                ent.location || ent.coordinates;
+        var cx = NaN, cy = NaN;
+        if (Array.isArray(c) && c.length >= 2) {
+          cx = Number(c[0]); cy = Number(c[1]);
+        } else if (c && typeof c === "object") {
+          if (Array.isArray(c.coordinates) && c.coordinates.length >= 2) {
+            cx = Number(c.coordinates[0]); cy = Number(c.coordinates[1]);
+          } else {
+            cx = Number(c.x); cy = Number(c.y);
           }
         }
-        if (ent.distance != null && isFinite(Number(ent.distance))) {
+        var pt = govmapNormalizePoint(cx, cy);
+        if (pt) {
+          var dx = pt.x - click.x, dy = pt.y - click.y;
+          return Math.sqrt(dx * dx + dy * dy);
+        }
+        var d = ent.distance != null ? ent.distance : ent.Distance;
+        if (d != null && isFinite(Number(d))) {
           /* the service's distance is in projected units, ~18% long
              at this latitude */
-          return Number(ent.distance) * 0.85;
+          return Number(d) * 0.85;
         }
         return Infinity;
       }
       function parseClickedStones(resp, layerName, click) {
         var out = [];
-        /* getLayerData answers a flat entity list in data;
-           identifyByXYAndLayer answers data[] of {name, entities} */
-        var groups = (resp && resp.data) || resp || [];
-        if (!Array.isArray(groups)) groups = [groups];
+        /* Response shapes across GovMap's channels: getLayerData
+           answers a flat entity list in data; identifyByXYAndLayer
+           answers data[] of {name, entities}; the REST catalog
+           answers data[] of {name, entities} with fields[] of
+           {fieldName, fieldValue}; ArcGIS-style identify answers
+           results[] with attributes and geometry. Accept them all —
+           a shape this parser does not recognize must not read as
+           "no stone near the tap". */
+        var root = resp && resp.data !== undefined ? resp.data : resp;
+        var groups;
+        if (Array.isArray(root)) groups = root;
+        else if (root && Array.isArray(root.entities)) groups = [root];
+        else if (root && Array.isArray(root.results)) groups = root.results;
+        else if (resp && Array.isArray(resp.results)) groups = resp.results;
+        else if (root && typeof root === "object") groups = [root];
+        else groups = [];
         groups.forEach(function (group) {
           if (!group) return;
-          var name = group.name || layerName;
+          /* the layer we asked for wins over a group's own name,
+             which on a flat entity list is the entity's name */
+          var name = layerName || group.name || group.layerName;
           var entities = Array.isArray(group.entities)
             ? group.entities : [group];
           entities.forEach(function (ent) {
@@ -6509,24 +6607,55 @@
             var fields = {};
             if (Array.isArray(ent.fields)) {
               ent.fields.forEach(function (f) {
-                if (f && f.fieldName != null) {
-                  fields[f.fieldName] = f.fieldValue;
+                if (!f) return;
+                var fn = f.fieldName != null ? f.fieldName
+                  : f.name != null ? f.name : f.key;
+                if (fn != null) {
+                  fields[fn] = f.fieldValue !== undefined
+                    ? f.fieldValue : f.value;
                 }
               });
             } else if (ent.fields && typeof ent.fields === "object") {
               fields = ent.fields;
             } else if (ent.Fields && typeof ent.Fields === "object") {
               fields = ent.Fields;
+            } else if (ent.attributes &&
+                       typeof ent.attributes === "object") {
+              fields = ent.attributes;
+            } else if (ent.properties &&
+                       typeof ent.properties === "object") {
+              fields = ent.properties;
+            } else {
+              fields = ent; /* road/km as direct properties */
             }
-            var road = stoneField(fields, 'מספר כביש');
-            if (road == null && name === "netiveyayalon") road = "20";
-            if (road == null && name === "road6_kmstone") road = "6";
-            var kmRaw = stoneField(fields, 'אבן ק"מ');
-            if (kmRaw == null) kmRaw = stoneField(fields, 'מספר ק"מ');
-            var km = parseFloat(kmRaw);
+            var road = stoneRoadText(stoneFieldFuzzy(fields,
+              ['מספר כביש', 'כביש', 'road_num', 'road_number', 'road',
+               'route'],
+              ['מספרכביש', 'כביש', 'road', 'route'], true));
+            if (road == null) road = stoneLayerRoad(name);
+            var km = stoneNumber(stoneFieldFuzzy(fields,
+              ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'km', 'km_num',
+               'milestone'],
+              ['אבן', 'קמ', 'km', 'milestone'], true));
+            if (road == null || isNaN(km)) {
+              /* last resort: identify-style entities that carry the
+                 stone only as a title, e.g. "אבן ק״מ 35" */
+              var text = [ent.title, ent.name, ent.label,
+                          ent.description]
+                .filter(function (s) { return s; }).join(" ");
+              if (road == null) {
+                var rm = /כביש\s*0*(\d+[א-ת]?)/.exec(text);
+                if (rm) road = rm[1];
+              }
+              if (isNaN(km)) {
+                var kmMatch = /(?:אבן\s*)?ק["״]?מ\s*(\d+(?:\.\d+)?)/
+                  .exec(text);
+                if (kmMatch) km = parseFloat(kmMatch[1]);
+              }
+            }
             if (road == null || road === "" || isNaN(km)) return;
             out.push({
-              road: String(road).replace(/^0+(?=\d)/, ""),
+              road: road,
               km: km,
               dist: clickedStoneDistance(ent, click)
             });
@@ -6536,46 +6665,82 @@
       }
       function queryClickedStones(click) {
         var names = ["milestones", "road6_kmstone", "netiveyayalon"];
+        var ids = ["173", "200709", "200708"];
+        var hebrew = ["אבני ק״מ", "אבני ק״מ כביש 6", "נתיבי איילון"];
         var settle = function (call) {
           return Promise.race([
             Promise.resolve(call),
             new Promise(function (resolve) {
-              setTimeout(function () { resolve(null); }, 8000);
+              setTimeout(function () { resolve(null); }, 6000);
             })
           ]).catch(function () { return null; });
         };
-        return Promise.all(names.map(function (name) {
-          var call;
-          try {
-            /* a finger tap on a small stone icon is imprecise,
-               especially zoomed out: search 500 m around the tap
-               and take the nearest stone */
-            call = window.govmap.getLayerData({
-              LayerName: name,
-              Point: { x: click.x, y: click.y },
-              Radius: 500
-            }, "govmapMap");
-          } catch (err) { return []; }
-          return settle(call).then(function (resp) {
-            return parseClickedStones(resp, name, click);
-          });
-        })).then(function (lists) {
+        var flatten = function (lists) {
           var all = [];
           lists.forEach(function (list) { all = all.concat(list); });
-          if (all.length ||
-              typeof window.govmap.identifyByXYAndLayer !== "function") {
-            return all;
+          return all;
+        };
+        var layerQuery = function (layer, radius) {
+          var call;
+          try {
+            call = window.govmap.getLayerData({
+              LayerName: layer,
+              Point: { x: click.x, y: click.y },
+              Radius: radius
+            }, "govmapMap");
+          } catch (err) { return Promise.resolve([]); }
+          return settle(call).then(function (resp) {
+            return parseClickedStones(resp, String(layer), click);
+          });
+        };
+        var identifyQuery = function (layers) {
+          if (typeof window.govmap.identifyByXYAndLayer !== "function") {
+            return Promise.resolve([]);
           }
-          /* second channel: identify at the tap point itself, in
-             case getLayerData answered empty for these layers */
           var call;
           try {
             call = window.govmap.identifyByXYAndLayer(
-              click.x, click.y, names, "govmapMap");
-          } catch (err) { return all; }
+              click.x, click.y, layers, "govmapMap");
+          } catch (err) { return Promise.resolve([]); }
           return settle(call).then(function (resp) {
             return parseClickedStones(resp, null, click);
           });
+        };
+        /* Stage 1: the stone layers by their internal names, at a
+           tight radius (a tap on the icon itself) and a wide one —
+           stones stand 1 km apart, a finger tap is imprecise, and
+           the nearest stone to the tap wins either way. A single
+           500 m query answered empty for a tap on a road-2 stone
+           (2026-12-20), so no stage relies on one radius or one
+           layer name alone. */
+        var jobs = [];
+        names.forEach(function (name) {
+          jobs.push(layerQuery(name, 250));
+          jobs.push(layerQuery(name, 2000));
+        });
+        return Promise.all(jobs).then(flatten).then(function (all) {
+          if (all.length) return all;
+          /* Stage 2: the same layers by numeric id and by their
+             Hebrew catalog names, plus identify at the tap point —
+             in case getLayerData does not recognize the internal
+             names on this channel. */
+          var jobs2 = [];
+          ids.concat(hebrew).forEach(function (layer) {
+            jobs2.push(layerQuery(layer, 2000));
+          });
+          jobs2.push(identifyQuery(names));
+          jobs2.push(identifyQuery(ids));
+          return Promise.all(jobs2).then(flatten);
+        }).then(function (all) {
+          if (all.length) return all;
+          /* Stage 3: widen to 8 km so the strip can still answer
+             with the nearest stone and its distance instead of a
+             failure message. */
+          var jobs3 = [];
+          names.concat(ids).forEach(function (layer) {
+            jobs3.push(layerQuery(layer, 8000));
+          });
+          return Promise.all(jobs3).then(flatten);
         });
       }
       function onGovmapClick(e) {
@@ -6618,17 +6783,22 @@
             if (!best || st.dist < best.dist) best = st;
           });
           if (!best) {
-            showClickedStone("לא נמצאה אבן ק״מ ליד הלחיצה",
-              "נסו להתקרב במפה וללחוץ בדיוק על האבן");
+            /* only after the 8 km stage came back empty too */
+            showClickedStone("לא נמצאה אבן ק״מ בסביבת הלחיצה",
+              "נסו ללחוץ קרוב יותר לכביש ממוספר");
             return;
           }
           var kmText = Math.abs(best.km - Math.round(best.km)) < 0.05
             ? String(Math.round(best.km)) : best.km.toFixed(1);
+          var distText = best.dist >= 950
+            ? (best.dist / 1000).toFixed(1) + " ק״מ"
+            : Math.max(10, Math.round(best.dist / 10) * 10) + " מ׳";
           showClickedStone("כביש " + best.road + " · אבן ק״מ " + kmText,
-            best.dist > 75 && isFinite(best.dist)
-              ? "האבן הקרובה ביותר ללחיצה — כ־" +
-                Math.round(best.dist / 10) * 10 + " מ׳ ממנה"
-              : "נבחרה ידנית מהמפה");
+            !isFinite(best.dist)
+              ? "האבן הקרובה ביותר ללחיצה"
+              : best.dist > 75
+                ? "האבן הקרובה ביותר ללחיצה — כ־" + distText + " ממנה"
+                : "נבחרה ידנית מהמפה");
         }).catch(function () {
           if (seq !== govmapState.clickSeq) return;
           showClickedStone("לא ניתן לבדוק אבן ק״מ כרגע",
@@ -6663,7 +6833,7 @@
             setTimeout(function () {
               if (Date.now() - govmapState.lastClickAt >= 1200) {
                 showClickedStone("לא זוהתה אבן ק״מ מהלחיצה",
-                  "נסו להתקרב במפה וללחוץ בדיוק על האבן");
+                  "נסו ללחוץ שוב על המפה, ליד הכביש");
               }
             }, 1200);
             return;
@@ -7505,32 +7675,15 @@
             });
         }
         function parseLayerData(resp, layerName) {
-          var out = [], itm = govmapState.itm;
-          var entities = (resp && resp.data) || resp || [];
-          if (!Array.isArray(entities)) entities = [entities];
-          entities.forEach(function (ent) {
-            if (!ent) return;
-            var fields = {};
-            if (Array.isArray(ent.fields)) {
-              ent.fields.forEach(function (f) {
-                if (f && f.fieldName != null) fields[f.fieldName] = f.fieldValue;
-              });
-            } else if (ent.fields && typeof ent.fields === "object") {
-              fields = ent.fields;
-            } else if (ent.Fields && typeof ent.Fields === "object") {
-              fields = ent.Fields;
-            }
-            var dist = null;
-            if (ent.distance != null && !isNaN(ent.distance)) {
-              dist = Number(ent.distance);
-            } else if (ent.centroid && itm) {
-              var dx = ent.centroid[0] - itm.x, dy = ent.centroid[1] - itm.y;
-              dist = Math.sqrt(dx * dx + dy * dy);
-            }
-            var st = stoneFromFields(fields, layerName, dist);
-            if (st) out.push(st);
-          });
-          return out;
+          /* same tolerant parser as the manual tap lookup: field
+             names and response shapes differ between GovMap's
+             channels, and a centroid may be EPSG:3857 rather than
+             ITM (which the old ITM-only distance read as millions
+             of meters and discarded). Stones without a usable
+             distance carry Infinity and applyStone's 1500 m cap
+             excludes them. */
+          if (!govmapState.itm) return [];
+          return parseClickedStones(resp, layerName, govmapState.itm);
         }
         function fetchStonesViaMap() {
           if (!GOVMAP_TOKEN || !govmapState.loaded || !govmapState.itm ||
