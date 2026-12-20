@@ -6292,13 +6292,18 @@
          (200709) and נתיבי איילון (200708) — via &lay= in the link and
          layers/visibleLayers in the embedded map. Clicking a km stone
          on the embedded map shows its road and km number in a strip
-         under the map (onGovmapClick below), replacing GovMap's own
-         identify bubble (identifyOnClick: false). */
+         under the map (onGovmapClick below). identifyOnClick must
+         stay true: with it false the iframe does not process map
+         clicks at all and no CLICK event reaches this page (field
+         report 2026-12-20 — tapping a stone did nothing); GovMap's
+         own identify bubble is closed again right after the tap so
+         the strip stays the one answer. */
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
       var govmapState = { script: "idle", created: false, loaded: false,
                           failed: false, itm: null, onLoaded: null,
-                          clickSeq: 0, lastClickKey: "", lastClickAt: 0 };
+                          clickSeq: 0, lastClickKey: "", lastClickAt: 0,
+                          extent: null, containerBound: false };
 
       /* WGS84 (GPS) -> ITM (EPSG:2039): inverse Helmert datum shift
          (Israel 1993 -> WGS 84 towgs84 parameters, applied in reverse),
@@ -6382,67 +6387,182 @@
          embedded map (getLayerData, same channel as the automatic
          nearest-stone lookup) and the nearest stone's road and km
          number are shown in the strip under the map. Registered both
-         as createMap's onClick and via govmap.onEvent(CLICK) in
-         onLoad — whichever channel fires, the dedupe below collapses
-         a double report of the same tap into one lookup. */
-      function govmapClickPoint(e) {
-        var p = e && (e.mapPoint || (e.data && e.data.mapPoint) ||
-                      e.point || e);
-        if (!p || typeof p.x !== "number" || typeof p.y !== "number") {
-          return null;
-        }
+         as createMap's onClick and via govmap.onEvent(CLICK, mapDivId)
+         in onLoad — the mapDivId matters: the API wrapper filters
+         events by it, so registering without it (as before) silently
+         drops every click on that channel. Whichever channel fires,
+         the dedupe below collapses a double report of the same tap
+         into one lookup, and every tap updates the strip — checking,
+         found, or not found — so a tap never looks ignored. */
+      function govmapPointFrom(p, depth) {
+        if (!p || typeof p !== "object" || depth > 4) return null;
+        var x = Number(p.x), y = Number(p.y);
         /* ITM coordinates are hundreds of thousands of meters; a
-           lon/lat-shaped payload could not be queried as-is */
-        if (Math.abs(p.x) < 10000 || Math.abs(p.y) < 10000) return null;
-        return { x: p.x, y: p.y };
+           lon/lat or screen-pixel pair could not be queried as-is */
+        if (isFinite(x) && isFinite(y) &&
+            Math.abs(x) > 10000 && Math.abs(y) > 10000 &&
+            Math.abs(x) < 1000000 && Math.abs(y) < 1000000) {
+          return { x: x, y: y };
+        }
+        var keys = ["mapPoint", "point", "data", "geometry", "location"];
+        for (var i = 0; i < keys.length; i++) {
+          var found = govmapPointFrom(p[keys[i]], depth + 1);
+          if (found) return found;
+        }
+        return null;
+      }
+      function govmapClickPoint(e) {
+        return govmapPointFrom(e, 0);
       }
       function showClickedStone(value, note) {
         locEls.stoneValue.textContent = value;
         locEls.stoneNote.textContent = note || "";
+        var wasHidden = locEls.stone.hidden;
         locEls.stone.hidden = false;
+        /* on a phone the strip sits below the fold under the map:
+           bring it into view so the tap visibly answers */
+        if (wasHidden && locEls.stone.scrollIntoView) {
+          try {
+            locEls.stone.scrollIntoView({ block: "nearest",
+                                          behavior: "smooth" });
+          } catch (e) { locEls.stone.scrollIntoView(); }
+        }
       }
       function hideClickedStone() {
         locEls.stone.hidden = true;
         govmapState.clickSeq++; // a lookup in flight no longer renders
       }
+      /* field names arrive with either quote style (אבן ק"מ / אבן ק״מ)
+         and sometimes extra spaces: match on a normalized name */
+      function stoneField(fields, wanted) {
+        var norm = function (s) {
+          return String(s).replace(/[״"]/g, '"').replace(/\s+/g, " ").trim();
+        };
+        var target = norm(wanted);
+        for (var name in fields) {
+          if (Object.prototype.hasOwnProperty.call(fields, name) &&
+              norm(name) === target) return fields[name];
+        }
+        return null;
+      }
+      function clickedStoneDistance(ent, click) {
+        if (ent.centroid && ent.centroid.length >= 2) {
+          var cx = Number(ent.centroid[0]), cy = Number(ent.centroid[1]);
+          if (isFinite(cx) && isFinite(cy)) {
+            if (Math.abs(cx) > 1000000 || Math.abs(cy) > 1000000) {
+              /* centroid in EPSG:3857 (identify responses): convert
+                 back through lon/lat to ITM for a true distance */
+              var lon = cx / 6378137 * 180 / Math.PI;
+              var lat = (2 * Math.atan(Math.exp(cy / 6378137)) -
+                         Math.PI / 2) * 180 / Math.PI;
+              var itm = wgs84ToItm(lat, lon);
+              cx = itm.x; cy = itm.y;
+            }
+            var dx = cx - click.x, dy = cy - click.y;
+            return Math.sqrt(dx * dx + dy * dy);
+          }
+        }
+        if (ent.distance != null && isFinite(Number(ent.distance))) {
+          /* the service's distance is in projected units, ~18% long
+             at this latitude */
+          return Number(ent.distance) * 0.85;
+        }
+        return Infinity;
+      }
       function parseClickedStones(resp, layerName, click) {
         var out = [];
-        var entities = (resp && resp.data) || resp || [];
-        if (!Array.isArray(entities)) entities = [entities];
-        entities.forEach(function (ent) {
-          if (!ent) return;
-          var fields = {};
-          if (Array.isArray(ent.fields)) {
-            ent.fields.forEach(function (f) {
-              if (f && f.fieldName != null) fields[f.fieldName] = f.fieldValue;
+        /* getLayerData answers a flat entity list in data;
+           identifyByXYAndLayer answers data[] of {name, entities} */
+        var groups = (resp && resp.data) || resp || [];
+        if (!Array.isArray(groups)) groups = [groups];
+        groups.forEach(function (group) {
+          if (!group) return;
+          var name = group.name || layerName;
+          var entities = Array.isArray(group.entities)
+            ? group.entities : [group];
+          entities.forEach(function (ent) {
+            if (!ent) return;
+            var fields = {};
+            if (Array.isArray(ent.fields)) {
+              ent.fields.forEach(function (f) {
+                if (f && f.fieldName != null) {
+                  fields[f.fieldName] = f.fieldValue;
+                }
+              });
+            } else if (ent.fields && typeof ent.fields === "object") {
+              fields = ent.fields;
+            } else if (ent.Fields && typeof ent.Fields === "object") {
+              fields = ent.Fields;
+            }
+            var road = stoneField(fields, 'מספר כביש');
+            if (road == null && name === "netiveyayalon") road = "20";
+            if (road == null && name === "road6_kmstone") road = "6";
+            var kmRaw = stoneField(fields, 'אבן ק"מ');
+            if (kmRaw == null) kmRaw = stoneField(fields, 'מספר ק"מ');
+            var km = parseFloat(kmRaw);
+            if (road == null || road === "" || isNaN(km)) return;
+            out.push({
+              road: String(road).replace(/^0+(?=\d)/, ""),
+              km: km,
+              dist: clickedStoneDistance(ent, click)
             });
-          } else if (ent.fields && typeof ent.fields === "object") {
-            fields = ent.fields;
-          } else if (ent.Fields && typeof ent.Fields === "object") {
-            fields = ent.Fields;
-          }
-          var road = fields['מספר כביש'];
-          if (road == null && layerName === "netiveyayalon") road = "20";
-          if (road == null && layerName === "road6_kmstone") road = "6";
-          var km = parseFloat(fields['אבן ק"מ'] != null
-            ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
-          if (road == null || isNaN(km)) return;
-          var dist = null;
-          if (ent.distance != null && !isNaN(ent.distance)) {
-            dist = Number(ent.distance);
-          } else if (ent.centroid && ent.centroid.length >= 2) {
-            var dx = ent.centroid[0] - click.x,
-                dy = ent.centroid[1] - click.y;
-            dist = Math.sqrt(dx * dx + dy * dy);
-          }
-          out.push({ road: String(road).replace(/^0+(?=\d)/, ""),
-                     km: km, dist: dist == null ? Infinity : dist });
+          });
         });
         return out;
       }
+      function queryClickedStones(click) {
+        var names = ["milestones", "road6_kmstone", "netiveyayalon"];
+        var settle = function (call) {
+          return Promise.race([
+            Promise.resolve(call),
+            new Promise(function (resolve) {
+              setTimeout(function () { resolve(null); }, 8000);
+            })
+          ]).catch(function () { return null; });
+        };
+        return Promise.all(names.map(function (name) {
+          var call;
+          try {
+            /* a finger tap on a small stone icon is imprecise,
+               especially zoomed out: search 500 m around the tap
+               and take the nearest stone */
+            call = window.govmap.getLayerData({
+              LayerName: name,
+              Point: { x: click.x, y: click.y },
+              Radius: 500
+            }, "govmapMap");
+          } catch (err) { return []; }
+          return settle(call).then(function (resp) {
+            return parseClickedStones(resp, name, click);
+          });
+        })).then(function (lists) {
+          var all = [];
+          lists.forEach(function (list) { all = all.concat(list); });
+          if (all.length ||
+              typeof window.govmap.identifyByXYAndLayer !== "function") {
+            return all;
+          }
+          /* second channel: identify at the tap point itself, in
+             case getLayerData answered empty for these layers */
+          var call;
+          try {
+            call = window.govmap.identifyByXYAndLayer(
+              click.x, click.y, names, "govmapMap");
+          } catch (err) { return all; }
+          return settle(call).then(function (resp) {
+            return parseClickedStones(resp, null, click);
+          });
+        });
+      }
       function onGovmapClick(e) {
         var click = govmapClickPoint(e);
-        if (!click) return;
+        if (!click) {
+          /* an event arrived but carried no usable point: say so in
+             the strip instead of swallowing the tap silently */
+          showClickedStone("לא זוהתה נקודת הלחיצה",
+            "נסו ללחוץ שוב על אבן הק״מ");
+          return;
+        }
         var key = Math.round(click.x) + "," + Math.round(click.y);
         var now = Date.now();
         if (key === govmapState.lastClickKey &&
@@ -6456,34 +6576,22 @@
           return;
         }
         showClickedStone("בודק אבן ק״מ…", "");
-        var names = ["milestones", "road6_kmstone", "netiveyayalon"];
-        Promise.all(names.map(function (name) {
-          var call;
-          try {
-            /* a finger tap on a small stone icon is imprecise,
-               especially zoomed out: search 400 m around the tap
-               and take the nearest stone */
-            call = window.govmap.getLayerData({
-              LayerName: name,
-              Point: { x: click.x, y: click.y },
-              Radius: 400
-            });
-          } catch (err) { return []; }
-          return Promise.race([
-            Promise.resolve(call),
-            new Promise(function (resolve) {
-              setTimeout(function () { resolve(null); }, 8000);
-            })
-          ]).then(function (resp) {
-            return parseClickedStones(resp, name, click);
-          }).catch(function () { return []; });
-        })).then(function (lists) {
+        /* identifyOnClick stays on so clicks are processed; close
+           GovMap's own bubble so only the strip answers */
+        [400, 1500].forEach(function (ms) {
+          setTimeout(function () {
+            try {
+              if (window.govmap && window.govmap.closeBubble) {
+                window.govmap.closeBubble("govmapMap");
+              }
+            } catch (err) {}
+          }, ms);
+        });
+        queryClickedStones(click).then(function (stones) {
           if (seq !== govmapState.clickSeq) return;
           var best = null;
-          lists.forEach(function (list) {
-            list.forEach(function (st) {
-              if (!best || st.dist < best.dist) best = st;
-            });
+          stones.forEach(function (st) {
+            if (!best || st.dist < best.dist) best = st;
           });
           if (!best) {
             showClickedStone("לא נמצאה אבן ק״מ ליד הלחיצה",
@@ -6497,6 +6605,52 @@
               ? "האבן הקרובה ביותר ללחיצה — כ־" +
                 Math.round(best.dist / 10) * 10 + " מ׳ ממנה"
               : "נבחרה ידנית מהמפה");
+        }).catch(function () {
+          if (seq !== govmapState.clickSeq) return;
+          showClickedStone("לא ניתן לבדוק אבן ק״מ כרגע",
+            "נסו ללחוץ שוב על האבן");
+        });
+      }
+      /* Track the visible extent (PAN / EXTENT_CHANGE payloads) so a
+         tap that reaches the map container without a GovMap CLICK
+         event can still be turned into an ITM point. */
+      function govmapTrackExtent(e) {
+        var ext = e && (e.extent || (e.data && e.data.extent));
+        if (ext && isFinite(ext.xmin) && isFinite(ext.xmax) &&
+            isFinite(ext.ymin) && isFinite(ext.ymax) &&
+            ext.xmax > ext.xmin && ext.ymax > ext.ymin) {
+          govmapState.extent = ext;
+        }
+      }
+      function govmapContainerFallback() {
+        if (govmapState.containerBound) return;
+        var box = document.getElementById("govmapMap");
+        if (!box) return;
+        govmapState.containerBound = true;
+        box.addEventListener("click", function (ev) {
+          /* taps inside the GovMap iframe never reach this listener;
+             this covers taps on the container itself. If a real
+             CLICK event just handled a tap, don't double-query. */
+          if (Date.now() - govmapState.lastClickAt < 1200) return;
+          var ext = govmapState.extent;
+          var rect = box.getBoundingClientRect();
+          if (!ext || !rect.width || !rect.height) {
+            showClickedStone("בודק אבן ק״מ…", "");
+            setTimeout(function () {
+              if (Date.now() - govmapState.lastClickAt >= 1200) {
+                showClickedStone("לא זוהתה אבן ק״מ מהלחיצה",
+                  "נסו להתקרב במפה וללחוץ בדיוק על האבן");
+              }
+            }, 1200);
+            return;
+          }
+          var fx = (ev.clientX - rect.left) / rect.width;
+          var fy = (ev.clientY - rect.top) / rect.height;
+          if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+          onGovmapClick({ mapPoint: {
+            x: ext.xmin + fx * (ext.xmax - ext.xmin),
+            y: ext.ymax - fy * (ext.ymax - ext.ymin)
+          } });
         });
       }
 
@@ -6520,11 +6674,13 @@
             setMapMarker: true,
             background: "0",
             showXY: false,
-            /* our own strip under the map shows the clicked stone's
-               road and km (onGovmapClick) instead of GovMap's
-               identify bubble */
-            identifyOnClick: false,
+            /* identifyOnClick must stay true or the iframe never
+               processes the tap and no CLICK event is emitted;
+               onGovmapClick closes GovMap's bubble again and shows
+               the stone in our strip under the map */
+            identifyOnClick: true,
             onClick: onGovmapClick,
+            onPan: govmapTrackExtent,
             isEmbeddedToggle: true,
             bgButton: true,
             layersMode: 4,
@@ -6539,14 +6695,24 @@
               locEls.govmapStatus.hidden = true;
               hideClickedStone();
               /* second registration channel for map clicks, per the
-                 onEvent docs; onGovmapClick dedupes a tap reported
-                 through both channels */
+                 onEvent docs — with the mapDivId, without which the
+                 API wrapper filters every event out; onGovmapClick
+                 dedupes a tap reported through both channels.
+                 EXTENT_CHANGE keeps the visible extent current for
+                 the container-tap fallback. */
               try {
                 if (window.govmap.onEvent && window.govmap.events) {
-                  window.govmap.onEvent(window.govmap.events.CLICK)
+                  window.govmap.onEvent(window.govmap.events.CLICK,
+                                        "govmapMap")
                     .progress(onGovmapClick);
+                  if (window.govmap.events.EXTENT_CHANGE != null) {
+                    window.govmap.onEvent(
+                      window.govmap.events.EXTENT_CHANGE, "govmapMap")
+                      .progress(govmapTrackExtent);
+                  }
                 }
               } catch (e) {}
+              govmapContainerFallback();
               if (govmapState.itm) govmapApply(govmapState.itm);
               /* a pending fix may be waiting to query the km-stone
                  layers through the embedded map (getLayerData) */
@@ -7245,6 +7411,7 @@
         function stoneFromFields(fields, layerName, dist) {
           var road = fields['מספר כביש'];
           if (road == null && layerName === "netiveyayalon") road = "20";
+          if (road == null && layerName === "road6_kmstone") road = "6";
           var km = parseFloat(fields['אבן ק"מ'] != null
             ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
           if (road == null || isNaN(km) || dist == null || isNaN(dist)) return null;
@@ -7356,7 +7523,7 @@
                 LayerName: name,
                 Point: { x: itm.x, y: itm.y },
                 Radius: 2000
-              });
+              }, "govmapMap");
             } catch (e) { return []; }
             return Promise.race([
               Promise.resolve(call),
