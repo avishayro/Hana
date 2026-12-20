@@ -1109,6 +1109,90 @@
         .disclaimer { animation: none; }
       }
 
+      /* ---------- admin announcement popup ----------
+         Content comes from announcement.json next to this file
+         (see the script after the disclaimer). Sits under the
+         disclaimer (z-index 100) so the two never fight: if the
+         daily disclaimer is up, the announcement waits behind it. */
+      body.announcement-open { overflow: hidden; }
+      .announcement-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 90;
+        display: grid;
+        place-items: center;
+        padding: 16px 14px calc(16px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        background: rgba(7, 17, 28, .68);
+        backdrop-filter: blur(3px);
+      }
+      .announcement-backdrop[hidden] { display: none; }
+      .announcement {
+        width: min(100%, 560px);
+        max-height: calc(100dvh - 32px - max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        overflow-y: auto;
+        background: var(--surface);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        box-shadow: 0 18px 50px rgba(7, 17, 28, .35);
+        animation: disclaimer-in .18s ease-out;
+      }
+      .announcement-head {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        padding: 18px 22px;
+        background: var(--navy);
+        color: var(--navy-ink);
+        border-radius: 17px 17px 0 0;
+      }
+      .announcement-icon {
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 48px;
+        height: 48px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, .16);
+      }
+      .announcement-icon svg { width: 26px; height: 26px; }
+      .announcement h2 {
+        margin: 0;
+        font-size: 1.4rem;
+        font-weight: 800;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+      .announcement-body { padding: 18px 22px 22px; }
+      .announcement-text {
+        margin: 0 0 18px;
+        font-size: 1.08rem;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .announcement-text[hidden] { display: none; }
+      .announcement-accept {
+        width: 100%;
+        min-height: 56px;
+        padding: 13px 20px;
+        border: 0;
+        border-radius: 12px;
+        background: var(--navy);
+        color: var(--navy-ink);
+        font-size: 1.12rem;
+        font-weight: 800;
+        box-shadow: var(--shadow);
+      }
+      @media (max-width: 520px) {
+        .announcement-head { padding: 16px 18px; }
+        .announcement-body { padding: 16px 18px 18px; }
+        .announcement h2 { font-size: 1.28rem; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .announcement { animation: none; }
+      }
+
       /* ---------- current location ---------- */
       #locationView[hidden] { display: none; }
       .searchbar[hidden] { display: none; }
@@ -1490,6 +1574,25 @@
       </section>
     </div>
 
+    <div class="announcement-backdrop" id="announcementBackdrop" hidden>
+      <section class="announcement" role="dialog" aria-modal="true"
+               aria-labelledby="announcementTitle" aria-describedby="announcementText">
+        <div class="announcement-head">
+          <div class="announcement-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m3 11 18-5v12L3 14v-3z"></path>
+              <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"></path>
+            </svg>
+          </div>
+          <h2 id="announcementTitle">הודעה</h2>
+        </div>
+        <div class="announcement-body">
+          <p class="announcement-text" id="announcementText"></p>
+          <button class="announcement-accept" id="announcementAccept" type="button">הבנתי</button>
+        </div>
+      </section>
+    </div>
+
     <script>
       (function () {
         /* Entry gate: every new user, and every user once per calendar
@@ -1627,6 +1730,162 @@
           if (!document.hidden) checkDisclaimer();
         });
         setInterval(checkDisclaimer, 60000);
+      })();
+    </script>
+
+    <script>
+      (function () {
+        /* Admin announcement popup. On entry the app loads
+           announcement.json from the same folder as this file
+           (cache-busted, so an updated message shows right away):
+
+             {
+               "id": "2026-12-20-1",
+               "title": "כותרת ההודעה",
+               "body": "תוכן ההודעה. אפשר לרדת שורה עם \n",
+               "active": true
+             }
+
+           To send a new message: edit announcement.json, set
+           "active": true and give it a NEW "id" (any unique string,
+           e.g. the date plus a number). Each user sees it once:
+           tapping "הבנתי" stores the id on their device
+           (localStorage "hana:announcement-seen") and it is not
+           shown again until the id changes. Set "active": false
+           (or remove the file) to switch announcements off.
+           A missing file, a load error, "active": false, or an id
+           the user already saw shows nothing and never blocks the
+           app. Title/body are inserted as plain text, never HTML.
+           If the daily disclaimer is up (or still pending), the
+           announcement waits and appears right after it is accepted. */
+        var SEEN_KEY = "hana:announcement-seen";
+        var backdrop = document.getElementById("announcementBackdrop");
+        var titleEl = document.getElementById("announcementTitle");
+        var textEl = document.getElementById("announcementText");
+        var acceptButton = document.getElementById("announcementAccept");
+        var disclaimerBackdrop = document.getElementById("disclaimerBackdrop");
+        var disclaimerAccept = document.getElementById("disclaimerAccept");
+        var page = document.querySelector(".wrap");
+        var pending = null; // announcement waiting for the disclaimer
+        var currentId = null;
+
+        function disclaimerBlocking() {
+          if (disclaimerBackdrop && !disclaimerBackdrop.hidden) return true;
+          return !!(window.__hanaDisclaimerPending &&
+                    window.__hanaDisclaimerPending());
+        }
+
+        function showAnnouncement(item) {
+          currentId = item.id;
+          titleEl.textContent = item.title || "הודעה";
+          textEl.textContent = item.body;
+          textEl.hidden = !item.body;
+          backdrop.hidden = false;
+          document.body.classList.add("announcement-open");
+          if (page) {
+            page.inert = true;
+            page.setAttribute("aria-hidden", "true");
+          }
+          acceptButton.focus({ preventScroll: true });
+        }
+
+        function tryShow() {
+          if (!pending || !backdrop.hidden) return;
+          if (disclaimerBlocking()) return; // wait for "קראתי והבנתי"
+          var item = pending;
+          pending = null;
+          showAnnouncement(item);
+        }
+
+        function hideAnnouncement() {
+          backdrop.hidden = true;
+          document.body.classList.remove("announcement-open");
+          if (page && disclaimerBackdrop && disclaimerBackdrop.hidden) {
+            page.inert = false;
+            page.removeAttribute("aria-hidden");
+          }
+        }
+
+        acceptButton.addEventListener("click", function () {
+          if (currentId !== null) {
+            try {
+              localStorage.setItem(SEEN_KEY, currentId);
+            } catch (e) { /* storage unavailable: shown again next entry */ }
+          }
+          currentId = null;
+          hideAnnouncement();
+          acceptButton.blur();
+        });
+
+        // Like the disclaimer, only the button dismisses it, so an
+        // accidental tap outside does not lose the message for good.
+        document.addEventListener("keydown", function (ev) {
+          if (backdrop.hidden) return;
+          if (disclaimerBackdrop && !disclaimerBackdrop.hidden) return;
+          if (ev.key === "Tab") {
+            ev.preventDefault();
+            acceptButton.focus({ preventScroll: true });
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+          }
+        });
+        backdrop.addEventListener("click", function (ev) {
+          if (ev.target === backdrop) {
+            ev.preventDefault();
+            acceptButton.focus({ preventScroll: true });
+          }
+        });
+
+        // The disclaimer script's own click handler runs first and
+        // hides it; this one then lets the queued announcement up.
+        // The short poll is a backstop for any other path that
+        // clears the disclaimer, and stops once nothing is queued.
+        if (disclaimerAccept) {
+          disclaimerAccept.addEventListener("click", function () {
+            setTimeout(tryShow, 0);
+          });
+        }
+        var fetchDone = false;
+        var pollTicks = 0;
+        var poll = setInterval(function () {
+          pollTicks++;
+          // Stop once the file has loaded and nothing is queued
+          // (the accept-button listener above covers a disclaimer
+          // accepted later than the 10-minute poll window).
+          if ((fetchDone && !pending) || pollTicks > 1200) {
+            clearInterval(poll);
+            return;
+          }
+          tryShow();
+        }, 500);
+
+        function handle(data) {
+          if (!data || data.active !== true) return;
+          if (data.id === null || data.id === undefined) return;
+          var id = String(data.id).trim();
+          if (!id) return;
+          var title = typeof data.title === "string" ? data.title.trim() : "";
+          var body = typeof data.body === "string" ? data.body.trim() : "";
+          if (!title && !body) return;
+          try {
+            if (localStorage.getItem(SEEN_KEY) === id) return;
+          } catch (e) { /* storage unavailable: show it this entry */ }
+          pending = { id: id, title: title, body: body };
+          tryShow();
+        }
+
+        if (window.fetch) {
+          fetch("announcement.json?ts=" + Date.now(), { cache: "no-store" })
+            .then(function (res) {
+              if (!res.ok) throw new Error("announcement " + res.status);
+              return res.json();
+            })
+            .then(handle)
+            .catch(function () { /* no announcement file: stay silent */ })
+            .then(function () { fetchDone = true; });
+        } else {
+          fetchDone = true;
+        }
       })();
     </script>
 
