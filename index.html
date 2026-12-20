@@ -2010,6 +2010,9 @@
 
       var CHIPS = ["טלפון נייד", "חגורות בטיחות", "קסדה", "מהירות", "מעבר חציה", "רמזור",
                    "חנייה", "זכות קדימה", "עקיפה", "אופניים חשמליים"];
+      /* Only the first half of CHIPS is shown on the home page; the full
+         list still drives exact-search matching for every term. */
+      var CHIPS_SHOWN = 5;
 
       /* Popular-search counting: the predefined terms below are counted
          by their Latin id (Abacus key "search-<id>" in namespace
@@ -2018,7 +2021,8 @@
          below. The user's typed text itself is never sent anywhere.
          Current counts can be read at
          https://abacus.jasoncameron.dev/get/hana-avishay-7f3k9x/search-<id>
-         and CHIPS above reordered (top 10 labels) to match, periodically. */
+         and CHIPS above reordered (top 10 labels, first 5 shown) to
+         match, periodically. */
       var SEARCH_TERMS = [
         { id: "phone", label: "טלפון נייד",
           variants: ["טלפון נייד", "טלפון", "נייד", "סלולרי", "סלולארי", "פלאפון"] },
@@ -2376,6 +2380,8 @@
       var FAV_STORE = "hana:favorites:v1";
       var RECENT_STORE = "hana:recent-searches:v1";
       var RECENT_MAX = 8;
+      /* Half of the stored history is shown on the home page. */
+      var RECENT_SHOWN = 4;
       function loadList(key) {
         try {
           var v = JSON.parse(localStorage.getItem(key) || "[]");
@@ -3117,7 +3123,7 @@
         var clock = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
                     'stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/>' +
                     '<path d="M12 7.5V12l3 2"/></svg>';
-        els.recentChips.innerHTML = recentSearches.map(function (term) {
+        els.recentChips.innerHTML = recentSearches.slice(0, RECENT_SHOWN).map(function (term) {
           var pressed = norm(state.query) === norm(term) ? "true" : "false";
           return '<button type="button" class="recent-chip" data-recent="' + esc(term) +
                  '" aria-pressed="' + pressed + '" aria-label="חיפוש חוזר: ' + esc(term) + '">' +
@@ -3126,7 +3132,7 @@
       }
 
       function buildChips() {
-        els.chips.innerHTML = CHIPS.map(function (term) {
+        els.chips.innerHTML = CHIPS.slice(0, CHIPS_SHOWN).map(function (term) {
           return '<button type="button" class="chip" data-term="' + esc(term) +
                  '" aria-pressed="false">' + esc(term) + "</button>";
         }).join("");
