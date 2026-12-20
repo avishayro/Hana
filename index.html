@@ -6427,6 +6427,41 @@
                           extent: null, containerBound: false,
                           aliases: null, aliasPromise: null,
                           aliasDiag: "" };
+      /* Hard ceilings so a tap can never sit on "בודק אבן ק״מ…"
+         (field report 2026-12-20: the strip stayed on checking —
+         three sequential query stages at up to 6 s each, plus the
+         alias wait and the road lookup, could stack past 30 s when
+         GovMap answers slowly or not at all). Every single GovMap
+         call settles within 4 s and a whole tap lookup — stones
+         plus road — renders within 8 s, with whatever partial
+         result arrived by then, or "לא נמצאה" with the diagnostic. */
+      var GOVMAP_CALL_TIMEOUT_MS = 4000;
+      var GOVMAP_CLICK_TIMEOUT_MS = 8000;
+      /* Race a GovMap call (a promise or a jQuery-style deferred)
+         against a hard timer: resolves with timeoutValue if the
+         call has not answered in ms, so no caller can hang on a
+         GovMap channel that never replies. */
+      function govmapRace(call, ms, timeoutValue) {
+        return new Promise(function (resolve, reject) {
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            resolve(timeoutValue);
+          }, Math.max(0, ms));
+          Promise.resolve(call).then(function (resp) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(resp);
+          }, function (err) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+      }
 
       /* WGS84 (GPS) -> ITM (EPSG:2039): inverse Helmert datum shift
          (Israel 1993 -> WGS 84 towgs84 parameters, applied in reverse),
@@ -7227,12 +7262,9 @@
           govmapState.aliases = {};
           return Promise.resolve(govmapState.aliases);
         }
-        govmapState.aliasPromise = Promise.race([
-          Promise.resolve(call),
-          new Promise(function (resolve) {
-            setTimeout(function () { resolve(null); }, 5000);
-          })
-        ]).then(function (resp) {
+        govmapState.aliasPromise = govmapRace(
+          call, GOVMAP_CALL_TIMEOUT_MS, { __timeout: true }
+        ).then(function (resp) {
           var list = Array.isArray(resp) ? resp
             : resp && Array.isArray(resp.data) ? resp.data : null;
           var aliases = {};
@@ -7246,19 +7278,26 @@
               GOVMAP_STONE_LAYERS.map(function (l) {
                 return l.id + "=" + (aliases[l.id] || "?");
               }).join(" ");
+            govmapState.aliases = aliases;
           } else {
+            /* timeout / no answer / unexpected shape: answer this
+               caller with no aliases but do not cache the failure —
+               the next tap retries instead of being stuck with the
+               fallback identifier forms for the whole session */
             govmapState.aliasDiag = "getPublicLayers: " +
-              (resp == null ? "no answer"
+              (resp && resp.__timeout
+                ? "timeout " + GOVMAP_CALL_TIMEOUT_MS + "ms"
+                : resp == null ? "no answer"
                 : "unexpected shape " +
                   Object.keys(Object(resp)).slice(0, 5).join(","));
+            govmapState.aliasPromise = null;
           }
-          govmapState.aliases = aliases;
           return aliases;
         }).catch(function (err) {
           govmapState.aliasDiag = "getPublicLayers error: " +
             String(err && err.message || err).slice(0, 80);
-          govmapState.aliases = {};
-          return govmapState.aliases;
+          govmapState.aliasPromise = null;
+          return {};
         });
         return govmapState.aliasPromise;
       }
@@ -7331,24 +7370,48 @@
         parts.push("parsed=" + parsed);
         return parts.join(" ");
       }
-      function queryClickedStones(click) {
+      /* Query the stone layers around a tap under a hard budget:
+         each GovMap call settles within GOVMAP_CALL_TIMEOUT_MS
+         (and never past the budget), the stages stop starting new
+         work once the budget is spent, and the whole lookup
+         resolves by the budget with whatever stones arrived —
+         a slow or silent GovMap channel yields a partial result
+         or "לא נמצאה" with the diagnostic, never a strip stuck
+         on "בודק אבן ק״מ…" (field report 2026-12-20). */
+      function queryClickedStones(click, budgetMs) {
         govmapState.sampleDiagDone = false;
+        var deadline = Date.now() +
+          (budgetMs || GOVMAP_CLICK_TIMEOUT_MS);
+        var remaining = function () { return deadline - Date.now(); };
         var diag = ["click ITM " + Math.round(click.x) + "," +
                     Math.round(click.y)];
+        /* every stone that arrives, kept as it lands so a budget
+           expiry mid-stage still answers with the partial result */
+        var collected = [];
         var settle = function (call) {
-          return Promise.race([
-            Promise.resolve(call),
-            new Promise(function (resolve) {
-              setTimeout(function () { resolve(null); }, 6000);
-            })
-          ]).catch(function (err) {
-            return { __error: String(err && err.message || err) };
-          });
+          var ms = Math.min(GOVMAP_CALL_TIMEOUT_MS, remaining());
+          if (ms <= 0) return Promise.resolve({ __timeout: true });
+          return govmapRace(call, ms, { __timeout: true })
+            .catch(function (err) {
+              return { __error: String(err && err.message || err) };
+            });
         };
         var flatten = function (lists) {
           var all = [];
           lists.forEach(function (list) { all = all.concat(list); });
           return all;
+        };
+        var record = function (label, resp, stones) {
+          collected = collected.concat(stones);
+          diag.push(resp && resp.__timeout
+            ? label + ": timeout"
+            : resp && resp.__error
+              ? label + ": error " + resp.__error.slice(0, 60)
+              : govmapRespDiag(label, resp, stones.length));
+          return stones;
+        };
+        var usable = function (resp) {
+          return resp && !resp.__timeout && !resp.__error;
         };
         var layerQuery = function (layer, radius, layerName) {
           var call;
@@ -7366,15 +7429,11 @@
             return Promise.resolve([]);
           }
           return settle(call).then(function (resp) {
-            var stones = resp && resp.__error ? []
-              : parseClickedStones(resp, layerName || String(layer),
-                                   click);
-            diag.push(resp && resp.__error
-              ? layer + " r" + radius + ": error " +
-                resp.__error.slice(0, 60)
-              : govmapRespDiag(layer + " r" + radius, resp,
-                               stones.length));
-            return stones;
+            return record(layer + " r" + radius, resp,
+              usable(resp)
+                ? parseClickedStones(resp, layerName || String(layer),
+                                     click)
+                : []);
           });
         };
         var identifyQuery = function (layers, label) {
@@ -7391,12 +7450,9 @@
             return Promise.resolve([]);
           }
           return settle(call).then(function (resp) {
-            var stones = resp && resp.__error ? []
-              : parseClickedStones(resp, null, click);
-            diag.push(resp && resp.__error
-              ? label + ": error " + resp.__error.slice(0, 60)
-              : govmapRespDiag(label, resp, stones.length));
-            return stones;
+            return record(label, resp,
+              usable(resp) ? parseClickedStones(resp, null, click)
+                           : []);
           });
         };
         var identifyAllQuery = function () {
@@ -7416,16 +7472,26 @@
             return Promise.resolve([]);
           }
           return settle(call).then(function (resp) {
-            var stones = resp && resp.__error ? []
-              : parseClickedStones(resp, null, click);
-            diag.push(resp && resp.__error
-              ? "identifyXY: error " + resp.__error.slice(0, 60)
-              : govmapRespDiag("identifyXY", resp, stones.length));
-            return stones;
+            return record("identifyXY", resp,
+              usable(resp) ? parseClickedStones(resp, null, click)
+                           : []);
           });
         };
-        return govmapStoneAliases().then(function (aliases) {
-          if (govmapState.aliasDiag) diag.push(govmapState.aliasDiag);
+        /* Aliases are warmed at map load; a tap waits at most
+           1.5 s for them and then proceeds with the documented
+           identifier forms — the alias call itself keeps its own
+           4 s ceiling in the background and caches for next time. */
+        var work = govmapRace(govmapStoneAliases(),
+                              Math.min(1500, Math.max(0, remaining())),
+                              null)
+          .catch(function () { return {}; })
+          .then(function (aliases) {
+          if (!aliases) {
+            diag.push("aliases pending — proceeding without");
+            aliases = {};
+          } else if (govmapState.aliasDiag) {
+            diag.push(govmapState.aliasDiag);
+          }
           /* every identifier form the docs allow, per layer: the
              live alias, layer_<id>, the internal REST name, the
              bare id — a tap on a visible stone must not answer
@@ -7455,7 +7521,7 @@
                                   "]"));
           jobs.push(identifyAllQuery());
           return Promise.all(jobs).then(flatten).then(function (all) {
-            if (all.length) return all;
+            if (all.length || remaining() <= 0) return all;
             /* Stage 2: widen to 3 km on the documented forms. */
             var jobs2 = [];
             variants.forEach(function (v) {
@@ -7465,7 +7531,7 @@
             });
             return Promise.all(jobs2).then(flatten);
           }).then(function (all) {
-            if (all.length) return all;
+            if (all.length || remaining() <= 0) return all;
             /* Stage 3: 8 km, so the strip can still answer with
                the nearest stone and its distance. */
             var jobs3 = variants.map(function (v) {
@@ -7473,16 +7539,29 @@
             });
             return Promise.all(jobs3).then(flatten);
           });
-        }).then(function (stones) {
-          return { stones: stones, diag: diag.join(" | ") };
         });
+        /* the budget is the ceiling whatever happens above: on
+           expiry, answer with the stones collected so far */
+        return govmapRace(work, Math.max(0, remaining()), null)
+          .then(function (stones) {
+            if (stones) return { stones: stones, diag: diag.join(" | ") };
+            return { stones: collected.slice(),
+                     diag: diag.join(" | ") +
+                       " | overall timeout — partial result (" +
+                       collected.length + " stones)" };
+          })
+          .catch(function (err) {
+            return { stones: collected.slice(),
+                     diag: diag.join(" | ") + " | error: " +
+                       String(err && err.message || err).slice(0, 80) };
+          });
       }
       /* Which numbered road does this tap stand on? Needed for the
          נתיבי איילון stones, which carry a direction but no road
          number (road 2 and road 20 share the layer). Ask OSM for
          the nearest numbered highway way to the tap; fall back to
          the device's own road when the tap is near the device. */
-      function govmapClickRoad(click) {
+      function govmapClickRoad(click, budgetMs) {
         var fallback = function () {
           if (govmapState.itm) {
             var dx = click.x - govmapState.itm.x;
@@ -7501,10 +7580,21 @@
         if (typeof overpass !== "function") {
           return Promise.resolve(fallback());
         }
-        var q = "[out:json][timeout:8];way(around:180," +
+        /* the road lookup shares the tap's 8 s ceiling: it gets
+           whatever budget is left (at most 4 s), and with too
+           little left the device-road fallback answers at once
+           instead of holding the strip on "בודק…" */
+        var budget = budgetMs == null ? GOVMAP_CALL_TIMEOUT_MS
+                                      : budgetMs;
+        if (budget < 400) return Promise.resolve(fallback());
+        var q = "[out:json][timeout:4];way(around:180," +
           ll.lat.toFixed(6) + "," + ll.lon.toFixed(6) +
           ')[\"highway\"][\"ref\"];out tags geom;';
-        return overpass(q, 7000).then(function (data) {
+        return govmapRace(
+          overpass(q, Math.min(GOVMAP_CALL_TIMEOUT_MS, budget - 500)),
+          budget, null
+        ).then(function (data) {
+          if (!data) return fallback();
           var best = null;
           ((data && data.elements) || []).forEach(function (el) {
             if (!el.geometry || !el.tags || !el.tags.ref) return;
@@ -7541,6 +7631,19 @@
           return;
         }
         showClickedStone("בודק אבן ק״מ…", "");
+        var tapStart = Date.now();
+        /* last-resort watchdog: whatever hangs above, the strip
+           leaves "בודק אבן ק״מ…" within the 8 s ceiling and says
+           so, with the diagnostic, instead of sitting there */
+        setTimeout(function () {
+          if (seq !== govmapState.clickSeq) return;
+          if (locEls.stoneValue.textContent !== "בודק אבן ק״מ…") return;
+          govmapState.clickSeq++; // a late answer no longer renders
+          showClickedStone("לא נמצאה אבן ק״מ בסביבת הלחיצה",
+            "הבדיקה ארכה יותר מדי — נסו ללחוץ שוב על האבן",
+            "watchdog: tap lookup exceeded " +
+              GOVMAP_CLICK_TIMEOUT_MS + "ms");
+        }, GOVMAP_CLICK_TIMEOUT_MS);
         /* identifyOnClick stays on so clicks are processed; close
            GovMap's own bubble so only the strip answers */
         [400, 1500].forEach(function (ms) {
@@ -7552,12 +7655,21 @@
             } catch (err) {}
           }, ms);
         });
-        queryClickedStones(click).then(function (result) {
+        /* stones get up to 6.5 s of the tap's 8 s ceiling; the
+           road lookup then gets whatever is left, so the strip
+           always renders — partial result included — in time */
+        queryClickedStones(click, GOVMAP_CLICK_TIMEOUT_MS - 1500)
+          .then(function (result) {
           if (seq !== govmapState.clickSeq) return;
           var stones = result.stones, diag = result.diag;
           var needsRoad = stones.some(function (st) { return !st.road; });
+          /* minus a render reserve, so a road lookup that uses
+             its whole budget still renders before the watchdog */
+          var roadBudget = GOVMAP_CLICK_TIMEOUT_MS - 300 -
+            (Date.now() - tapStart);
           var roadPromise = needsRoad
-            ? govmapClickRoad(click) : Promise.resolve(null);
+            ? govmapClickRoad(click, roadBudget)
+            : Promise.resolve(null);
           return roadPromise.then(function (clickRoad) {
           if (seq !== govmapState.clickSeq) return;
           if (clickRoad) {
@@ -7590,9 +7702,13 @@
           });
           var best = sorted[0];
           if (!best) {
-            /* only after the 8 km stage came back empty too */
+            /* empty after the 8 km stage, or the budget ran out
+               with nothing collected — either way the strip
+               answers now, with the diagnostic, never "בודק…" */
             showClickedStone("לא נמצאה אבן ק״מ בסביבת הלחיצה",
-              "נסו ללחוץ קרוב יותר לכביש ממוספר", diag);
+              diag.indexOf("timeout") !== -1
+                ? "הבדיקה ארכה יותר מדי — נסו ללחוץ שוב על האבן"
+                : "נסו ללחוץ קרוב יותר לכביש ממוספר", diag);
             return;
           }
           /* Stones close to the tap alongside the nearest one: on a
@@ -8508,7 +8624,7 @@
                 calculateDistance: true,
                 language: "he"
               })
-            }, 12000).then(function (data) {
+            }, GOVMAP_CALL_TIMEOUT_MS).then(function (data) {
               if (seq !== locState.seq) return;
               addStones(parseEntitiesByPoint(data));
             });
@@ -8556,7 +8672,8 @@
                 jobs.push(Promise.race([
                   Promise.resolve(call),
                   new Promise(function (resolve) {
-                    setTimeout(function () { resolve(null); }, 8000);
+                    setTimeout(function () { resolve(null); },
+                               GOVMAP_CALL_TIMEOUT_MS);
                   })
                 ]).then(function (resp) {
                   return parseLayerData(resp, l.name);
@@ -8573,13 +8690,13 @@
           var viaMapExpected = !!GOVMAP_TOKEN;
           if (viaMapExpected) {
             /* the embedded map may still be loading: query the stone
-               layers as soon as it is, and give up waiting after 12 s
+               layers as soon as it is, and give up waiting after 8 s
                (the estimate has long since taken over by then) */
             govmapState.onLoaded = function () {
               if (seq !== locState.seq) return;
               fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
             };
-            setTimeout(stoneLookupDone, 12000);
+            setTimeout(stoneLookupDone, GOVMAP_CLICK_TIMEOUT_MS);
             if (govmapState.loaded) {
               fetchStonesViaMap().then(stoneLookupDone, stoneLookupDone);
             }
