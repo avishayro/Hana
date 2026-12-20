@@ -90,7 +90,11 @@
         }
       }
       * { box-sizing: border-box; }
-      html { -webkit-text-size-adjust: 100%; }
+      html {
+        -webkit-text-size-adjust: 100%;
+        /* search row + tab row pinned at the top (see .sticky-head) */
+        scroll-padding-top: 162px;
+      }
       body {
         margin: 0;
         background: var(--bg);
@@ -197,14 +201,23 @@
         .banner-btn { min-height: 46px; padding: 9px 12px; font-size: 1rem; }
       }
 
-      /* ---------- sticky search ---------- */
-      .searchbar {
+      /* ---------- sticky head: search + tabs ----------
+         The search row (with the mic button) and the tab row stay
+         pinned to the top of the screen while scrolling, so search
+         and tab switching are always reachable. Opaque background +
+         shadow keep the content scrolling underneath from showing
+         through; the negative side margins match .wrap's padding
+         (like header.booklet) so the bar spans the full width. */
+      .sticky-head {
         position: sticky;
         top: 0;
         z-index: 20;
         background: var(--bg);
-        padding: 12px 0 8px;
+        margin: 0 -14px;
+        padding: 12px 14px 10px;
+        box-shadow: 0 8px 16px -10px rgba(18, 42, 66, .45);
       }
+      .searchbar { padding: 0; }
       .search-row { display: flex; gap: 8px; align-items: stretch; }
       .search-field { position: relative; flex: 1; min-width: 0; }
       .mic-btn {
@@ -306,7 +319,7 @@
         margin: 0;
       }
       .chips-label { margin: 16px 2px 0; }
-      .recent { margin-top: 8px; }
+      .recent { margin-top: 14px; }
       .recent[hidden] { display: none; }
       .recent-head {
         display: flex;
@@ -356,7 +369,7 @@
         display: grid;
         grid-template-columns: 1.1fr 1fr 1.3fr .78fr;
         gap: 8px;
-        margin: 16px 0 4px;
+        margin: 10px 0 0;
       }
       .view-toggle button {
         display: inline-flex;
@@ -1486,6 +1499,7 @@
         </div>
       </header>
 
+      <div class="sticky-head">
       <div class="searchbar" id="searchbar">
         <div class="search-row">
           <div class="search-field">
@@ -1510,13 +1524,6 @@
         <p class="voice-status" id="voiceStatus" role="status" aria-live="polite" hidden></p>
       </div>
 
-      <section class="recent" id="recentSection" aria-label="חיפושים אחרונים" hidden>
-        <div class="recent-head">
-          <h2 class="section-label">חיפושים אחרונים</h2>
-          <button class="clear-history" id="clearRecent" type="button">ניקוי היסטוריה</button>
-        </div>
-        <div class="recent-chips" id="recentChips"></div>
-      </section>
 
       <div class="view-toggle" role="group" aria-label="תצוגה: כל הסעיפים, מועדפים, פורמטי נסיבות או מיקום">
         <button id="viewAll" type="button" aria-pressed="true">
@@ -1537,6 +1544,16 @@
           מיקום
         </button>
       </div>
+
+      </div>
+
+      <section class="recent" id="recentSection" aria-label="חיפושים אחרונים" hidden>
+        <div class="recent-head">
+          <h2 class="section-label">חיפושים אחרונים</h2>
+          <button class="clear-history" id="clearRecent" type="button">ניקוי היסטוריה</button>
+        </div>
+        <div class="recent-chips" id="recentChips"></div>
+      </section>
 
       <div id="offensesView">
       <div id="popularSection">
@@ -5319,7 +5336,7 @@
         return html;
       }
       function chkScrollTo(section) {
-        var bar = document.querySelector(".searchbar");
+        var bar = document.querySelector(".sticky-head") || document.querySelector(".searchbar");
         var offset = (bar ? bar.offsetHeight : 0) + 10;
         var top = section.getBoundingClientRect().top + window.pageYOffset - offset;
         window.scrollTo({ top: Math.max(top, 0), behavior: "auto" });
