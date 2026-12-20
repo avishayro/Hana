@@ -1947,14 +1947,15 @@
     </script>
 
     <script>
-      /* GovMap embedded map (location tab): paste here the token issued by
-         the Survey of Israel (המרכז למיפוי ישראל) for this site's domain
-         (avishayro.github.io). While it is empty, the location tab shows a
-         "פתיחה ב-GovMap" button that opens GovMap at the current position
-         instead of the embedded map; once a token is filled in, the
-         embedded map loads automatically, centered on the device with a
-         marker, and updates on every new location fix. */
-      var GOVMAP_TOKEN = "";
+      /* GovMap embedded map (location tab): token issued by the Survey
+         of Israel (המרכז למיפוי ישראל) for this site's domain
+         (avishayro.github.io), approved 2026-12-20. The embedded map
+         loads automatically on the first location fix, centered on the
+         device with a marker and the km-stone layers on, and updates
+         on every new fix; if it fails to load (e.g. on a domain the
+         token is not bound to), the tab falls back to a
+         "פתיחה ב-GovMap" button opening GovMap at the current position. */
+      var GOVMAP_TOKEN = "a9e566dd-4d27-4345-bee0-93c326400e5e";
 
       var CHAPTERS = ["פרק א' – עבירות / הפרות בתנועה","פרק ב' – אורות, אביזרים, לוחיות זיהוי, טכוגרף ושעות נהיגה","פרק ג' – גרירות ומטענים","פרק ד' – רשיונות נהיגה, רכב וביטוח","פרק ה' – מוניות","פרק ו' – עבירות / הפרות שונות","פרק ז' – אופנוע, אופניים, גלגינוע, רכינוע, הולך רגל","פרק ח' – חנייה","פרק ט' – תקינות הרכב","פרק י' – אכיפה באמצעות מצלמה"];
       // c=code t=title f=fine p=points ch=chapter index s=section i=indictment l=law n=notes pg=printed page sg=sign numbers (first is primary)
