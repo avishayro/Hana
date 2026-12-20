@@ -1341,6 +1341,24 @@
         line-height: 1.45;
       }
       .loc-govmap-status[hidden] { display: none; }
+      .loc-govmap-hint {
+        margin: 8px 2px 0;
+        font-size: .92rem;
+        font-weight: 700;
+        color: var(--ink-2);
+        line-height: 1.45;
+      }
+      .loc-stone {
+        margin: 10px 0 0;
+        padding: 12px 14px;
+        background: var(--accent-bg);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      .loc-stone[hidden] { display: none; }
+      .loc-stone-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
+      .loc-stone-note { margin-top: 2px; font-size: .98rem; font-weight: 700; color: var(--accent); }
+      .loc-stone-note:empty { display: none; }
       .loc-privacy { margin: 14px 2px 0; font-size: .92rem; color: var(--ink-2); line-height: 1.45; }
 
       footer.source {
@@ -1521,6 +1539,11 @@
           </dl>
           <div class="loc-govmap" id="locGovmapWrap" hidden>
             <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
+            <p class="loc-govmap-hint">לחיצה על אבן ק״מ במפה תציג את הכביש ומספר הק״מ</p>
+            <div class="loc-stone" id="locStone" role="status" aria-live="polite" hidden>
+              <div class="loc-stone-value" id="locStoneValue"></div>
+              <div class="loc-stone-note" id="locStoneNote"></div>
+            </div>
           </div>
           <p class="loc-govmap-status" id="govmapStatus" role="status" aria-live="polite" hidden></p>
           <a class="loc-map-btn" id="locGovmapLink" href="https://www.govmap.gov.il/" target="_blank" rel="noopener">
@@ -6236,7 +6259,10 @@
         mapLink: document.getElementById("locMapLink"),
         govmapWrap: document.getElementById("locGovmapWrap"),
         govmapStatus: document.getElementById("govmapStatus"),
-        govmapLink: document.getElementById("locGovmapLink")
+        govmapLink: document.getElementById("locGovmapLink"),
+        stone: document.getElementById("locStone"),
+        stoneValue: document.getElementById("locStoneValue"),
+        stoneNote: document.getElementById("locStoneNote")
       };
       var locState = { tried: false, busy: false, seq: 0 };
 
@@ -6264,11 +6290,15 @@
          (?z=<level>&c=<ITM x>,<ITM y>&mk=1, per the URL-functions docs).
          Layers switched on in both: אבני ק״מ (173), אבני ק״מ כביש 6
          (200709) and נתיבי איילון (200708) — via &lay= in the link and
-         layers/visibleLayers in the embedded map. */
+         layers/visibleLayers in the embedded map. Clicking a km stone
+         on the embedded map shows its road and km number in a strip
+         under the map (onGovmapClick below), replacing GovMap's own
+         identify bubble (identifyOnClick: false). */
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
       var govmapState = { script: "idle", created: false, loaded: false,
-                          failed: false, itm: null, onLoaded: null };
+                          failed: false, itm: null, onLoaded: null,
+                          clickSeq: 0, lastClickKey: "", lastClickAt: 0 };
 
       /* WGS84 (GPS) -> ITM (EPSG:2039): inverse Helmert datum shift
          (Israel 1993 -> WGS 84 towgs84 parameters, applied in reverse),
@@ -6346,6 +6376,130 @@
         }
       }
 
+      /* ---------- manual km-stone pick: click a stone on the map ----------
+         The click event carries the ITM point (mapPoint, wkid 2039);
+         the three km-stone layers are queried around it through the
+         embedded map (getLayerData, same channel as the automatic
+         nearest-stone lookup) and the nearest stone's road and km
+         number are shown in the strip under the map. Registered both
+         as createMap's onClick and via govmap.onEvent(CLICK) in
+         onLoad — whichever channel fires, the dedupe below collapses
+         a double report of the same tap into one lookup. */
+      function govmapClickPoint(e) {
+        var p = e && (e.mapPoint || (e.data && e.data.mapPoint) ||
+                      e.point || e);
+        if (!p || typeof p.x !== "number" || typeof p.y !== "number") {
+          return null;
+        }
+        /* ITM coordinates are hundreds of thousands of meters; a
+           lon/lat-shaped payload could not be queried as-is */
+        if (Math.abs(p.x) < 10000 || Math.abs(p.y) < 10000) return null;
+        return { x: p.x, y: p.y };
+      }
+      function showClickedStone(value, note) {
+        locEls.stoneValue.textContent = value;
+        locEls.stoneNote.textContent = note || "";
+        locEls.stone.hidden = false;
+      }
+      function hideClickedStone() {
+        locEls.stone.hidden = true;
+        govmapState.clickSeq++; // a lookup in flight no longer renders
+      }
+      function parseClickedStones(resp, layerName, click) {
+        var out = [];
+        var entities = (resp && resp.data) || resp || [];
+        if (!Array.isArray(entities)) entities = [entities];
+        entities.forEach(function (ent) {
+          if (!ent) return;
+          var fields = {};
+          if (Array.isArray(ent.fields)) {
+            ent.fields.forEach(function (f) {
+              if (f && f.fieldName != null) fields[f.fieldName] = f.fieldValue;
+            });
+          } else if (ent.fields && typeof ent.fields === "object") {
+            fields = ent.fields;
+          } else if (ent.Fields && typeof ent.Fields === "object") {
+            fields = ent.Fields;
+          }
+          var road = fields['מספר כביש'];
+          if (road == null && layerName === "netiveyayalon") road = "20";
+          if (road == null && layerName === "road6_kmstone") road = "6";
+          var km = parseFloat(fields['אבן ק"מ'] != null
+            ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
+          if (road == null || isNaN(km)) return;
+          var dist = null;
+          if (ent.distance != null && !isNaN(ent.distance)) {
+            dist = Number(ent.distance);
+          } else if (ent.centroid && ent.centroid.length >= 2) {
+            var dx = ent.centroid[0] - click.x,
+                dy = ent.centroid[1] - click.y;
+            dist = Math.sqrt(dx * dx + dy * dy);
+          }
+          out.push({ road: String(road).replace(/^0+(?=\d)/, ""),
+                     km: km, dist: dist == null ? Infinity : dist });
+        });
+        return out;
+      }
+      function onGovmapClick(e) {
+        var click = govmapClickPoint(e);
+        if (!click) return;
+        var key = Math.round(click.x) + "," + Math.round(click.y);
+        var now = Date.now();
+        if (key === govmapState.lastClickKey &&
+            now - govmapState.lastClickAt < 1000) return;
+        govmapState.lastClickKey = key;
+        govmapState.lastClickAt = now;
+        var seq = ++govmapState.clickSeq;
+        if (!window.govmap ||
+            typeof window.govmap.getLayerData !== "function") {
+          showClickedStone("לא ניתן לבדוק אבן ק״מ כרגע", "");
+          return;
+        }
+        showClickedStone("בודק אבן ק״מ…", "");
+        var names = ["milestones", "road6_kmstone", "netiveyayalon"];
+        Promise.all(names.map(function (name) {
+          var call;
+          try {
+            /* a finger tap on a small stone icon is imprecise,
+               especially zoomed out: search 400 m around the tap
+               and take the nearest stone */
+            call = window.govmap.getLayerData({
+              LayerName: name,
+              Point: { x: click.x, y: click.y },
+              Radius: 400
+            });
+          } catch (err) { return []; }
+          return Promise.race([
+            Promise.resolve(call),
+            new Promise(function (resolve) {
+              setTimeout(function () { resolve(null); }, 8000);
+            })
+          ]).then(function (resp) {
+            return parseClickedStones(resp, name, click);
+          }).catch(function () { return []; });
+        })).then(function (lists) {
+          if (seq !== govmapState.clickSeq) return;
+          var best = null;
+          lists.forEach(function (list) {
+            list.forEach(function (st) {
+              if (!best || st.dist < best.dist) best = st;
+            });
+          });
+          if (!best) {
+            showClickedStone("לא נמצאה אבן ק״מ ליד הלחיצה",
+              "נסו להתקרב במפה וללחוץ בדיוק על האבן");
+            return;
+          }
+          var kmText = Math.abs(best.km - Math.round(best.km)) < 0.05
+            ? String(Math.round(best.km)) : best.km.toFixed(1);
+          showClickedStone("כביש " + best.road + " · אבן ק״מ " + kmText,
+            best.dist > 75 && isFinite(best.dist)
+              ? "האבן הקרובה ביותר ללחיצה — כ־" +
+                Math.round(best.dist / 10) * 10 + " מ׳ ממנה"
+              : "נבחרה ידנית מהמפה");
+        });
+      }
+
       function govmapCreate() {
         if (govmapState.created || !govmapState.itm) return;
         locEls.govmapWrap.hidden = false;
@@ -6366,7 +6520,11 @@
             setMapMarker: true,
             background: "0",
             showXY: false,
-            identifyOnClick: true,
+            /* our own strip under the map shows the clicked stone's
+               road and km (onGovmapClick) instead of GovMap's
+               identify bubble */
+            identifyOnClick: false,
+            onClick: onGovmapClick,
             isEmbeddedToggle: true,
             bgButton: true,
             layersMode: 4,
@@ -6379,6 +6537,16 @@
               locEls.govmapWrap.hidden = false;
               locEls.govmapLink.hidden = true;
               locEls.govmapStatus.hidden = true;
+              hideClickedStone();
+              /* second registration channel for map clicks, per the
+                 onEvent docs; onGovmapClick dedupes a tap reported
+                 through both channels */
+              try {
+                if (window.govmap.onEvent && window.govmap.events) {
+                  window.govmap.onEvent(window.govmap.events.CLICK)
+                    .progress(onGovmapClick);
+                }
+              } catch (e) {}
               if (govmapState.itm) govmapApply(govmapState.itm);
               /* a pending fix may be waiting to query the km-stone
                  layers through the embedded map (getLayerData) */
@@ -6454,6 +6622,8 @@
         var itm;
         try { itm = wgs84ToItm(lat, lon); } catch (e) { return; }
         govmapState.itm = itm;
+        /* a fresh fix supersedes a stone picked by hand earlier */
+        hideClickedStone();
         locEls.govmapLink.href = "https://www.govmap.gov.il/?z=" +
           GOVMAP_LEVEL + "&c=" + Math.round(itm.x) + "," +
           Math.round(itm.y) + "&mk=1&lay=" + GOVMAP_LAYERS.join(",");
