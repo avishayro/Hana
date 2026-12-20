@@ -1356,7 +1356,7 @@
         line-height: 1.45;
       }
       .loc-stone {
-        margin: 10px 0 0;
+        margin: 0 0 10px;
         padding: 12px 14px;
         background: var(--accent-bg);
         border: 1px solid var(--line);
@@ -1550,12 +1550,12 @@
             </div>
           </dl>
           <div class="loc-govmap" id="locGovmapWrap" hidden>
-            <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
-            <p class="loc-govmap-hint">לחיצה על אבן ק״מ במפה תציג את הכביש ומספר הק״מ</p>
             <div class="loc-stone" id="locStone" role="status" aria-live="polite" hidden>
               <div class="loc-stone-value" id="locStoneValue"></div>
               <div class="loc-stone-note" id="locStoneNote"></div>
             </div>
+            <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
+            <p class="loc-govmap-hint">לחיצה על אבן ק״מ במפה תציג את הכביש ומספר הק״מ</p>
           </div>
           <p class="loc-govmap-status" id="govmapStatus" role="status" aria-live="polite" hidden></p>
           <a class="loc-map-btn" id="locGovmapLink" href="https://www.govmap.gov.il/" target="_blank" rel="noopener">
@@ -6442,8 +6442,9 @@
         locEls.stoneNote.textContent = note || "";
         var wasHidden = locEls.stone.hidden;
         locEls.stone.hidden = false;
-        /* on a phone the strip sits below the fold under the map:
-           bring it into view so the tap visibly answers */
+        /* the strip sits above the map; if the map was scrolled so
+           its top is off-screen, bring the strip into view so the
+           tap visibly answers */
         if (wasHidden && locEls.stone.scrollIntoView) {
           try {
             locEls.stone.scrollIntoView({ block: "nearest",
