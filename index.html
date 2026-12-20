@@ -6710,7 +6710,8 @@
       function stoneLabel(st) {
         /* the נתיבי איילון layer (road 2 / road 20 stones) carries
            no road number, only a direction — the road is filled in
-           from the map when it can be, and never guessed as 20 */
+           from OSM, else by the layer/place default (stoneFallbackRoad),
+           so the label always leads with the road number */
         var label = (st.road ? "כביש " + st.road + " · " : "") +
           "אבן ק״מ " + stoneKmText(st.km);
         var dir = stoneDirText(st.dir);
@@ -6837,6 +6838,50 @@
            road 2, so the road stays open and is filled from the
            map. Only the road-6 layer is road-specific. */
         if (/road6|200709|כביש 6/.test(n)) return "6";
+        return null;
+      }
+      /* Which stone layer a stone came from, normalized across the
+         identifier forms (alias / layer_<id> / REST name / Hebrew
+         name), so the road can still be completed when the entity
+         itself carries no road number. */
+      function stoneLayerKind(name) {
+        var n = String(name || "").toLowerCase();
+        if (/netivey|200708|נתיבי איילון/.test(n)) return "netiveyayalon";
+        if (/road6|200709|כביש 6/.test(n)) return "road6_kmstone";
+        if (/milestone|kmstone|אבני|173/.test(n)) return "milestones";
+        return null;
+      }
+      /* Last-resort road for a stone with no road number, by layer
+         and place: נתיבי איילון stones are road 20 (איילון) south
+         of מחלף שפיים (ITM y ≈ 676500) and road 2 north of it.
+         The nearest numbered road in OSM (govmapClickRoad / the
+         automatic nearest-way lookup) outranks this default —
+         it only fills the gap when OSM did not answer, so a stone
+         is never shown as a bare "אבן ק״מ X" with no road
+         (field report 2026-12-20, road 20). */
+      function stoneFallbackRoad(st, itm) {
+        if (st.road) return st.road;
+        var kind = stoneLayerKind(st.layer);
+        if (kind === "road6_kmstone") return "6";
+        if (kind === "netiveyayalon") {
+          return itm && isFinite(itm.y) && itm.y >= 676500 ? "2" : "20";
+        }
+        return null;
+      }
+      /* Same default by place alone, for a stone whose layer did
+         not survive parsing (identify channels): a north/south
+         stone inside the Ayalon corridor (ITM x ≈ 173–183.5k,
+         clear of כביש 4 to its east) is road 20, and inside the
+         coastal corridor north of שפיים it is road 2. */
+      function corridorRoad(itm, dir) {
+        if (!itm || !isFinite(itm.x) || !isFinite(itm.y)) return null;
+        var d = String(dir || "").trim().toUpperCase();
+        if (d && d !== "NB" && d !== "SB" && d !== "N" && d !== "S" &&
+            d !== "צפונה" && d !== "דרומה") return null;
+        if (itm.x >= 173000 && itm.x <= 183500 &&
+            itm.y >= 648000 && itm.y < 676500) return "20";
+        if (itm.x >= 180000 && itm.x <= 196000 &&
+            itm.y >= 676500 && itm.y <= 712000) return "2";
         return null;
       }
       function clickedStoneDistance(ent, click, fields) {
@@ -7231,6 +7276,7 @@
               km: km,
               dir: dir != null && String(dir).trim()
                 ? String(dir).trim() : null,
+              layer: stoneLayerKind(name),
               dist: clickedStoneDistance(ent, click, fields)
             });
           });
@@ -7566,10 +7612,17 @@
           if (govmapState.itm) {
             var dx = click.x - govmapState.itm.x;
             var dy = click.y - govmapState.itm.y;
-            if (Math.sqrt(dx * dx + dy * dy) <= 2000 && locEls.road) {
-              var m = /כביש\s*0*(\d+[א-ת]?)/
-                .exec(locEls.road.textContent || "");
-              if (m) return m[1];
+            if (Math.sqrt(dx * dx + dy * dy) <= 2000) {
+              /* the device's own road, by number ("כביש 20") or by
+                 known name ("דרך איילון" → 20) */
+              var texts = [locEls.headline && locEls.headline.textContent,
+                           locEls.road && locEls.road.textContent];
+              for (var i = 0; i < texts.length; i++) {
+                var m = /כביש\s*0*(\d+[א-ת]?)/.exec(texts[i] || "");
+                if (m) return m[1];
+                var byName = roadRefFromName(texts[i]);
+                if (byName) return byName;
+              }
             }
           }
           return null;
@@ -7580,26 +7633,36 @@
         if (typeof overpass !== "function") {
           return Promise.resolve(fallback());
         }
-        /* the road lookup shares the tap's 8 s ceiling: it gets
-           whatever budget is left (at most 4 s), and with too
-           little left the device-road fallback answers at once
-           instead of holding the strip on "בודק…" */
+        /* the road lookup shares the tap's 8 s ceiling and runs in
+           parallel with the stone lookup (see onGovmapClick), so it
+           gets nearly the whole budget; with too little left the
+           device-road fallback answers at once instead of holding
+           the strip on "בודק…" */
         var budget = budgetMs == null ? GOVMAP_CALL_TIMEOUT_MS
                                       : budgetMs;
         if (budget < 400) return Promise.resolve(fallback());
-        var q = "[out:json][timeout:4];way(around:180," +
+        /* every highway way near the tap, not only ref-tagged ones:
+           איילון ways may carry the name ("דרך איילון") with the
+           number only in a form the old ref-only query missed */
+        var q = "[out:json][timeout:6];way(around:300," +
           ll.lat.toFixed(6) + "," + ll.lon.toFixed(6) +
-          ')[\"highway\"][\"ref\"];out tags geom;';
+          ')[\"highway\"];out tags geom;';
         return govmapRace(
-          overpass(q, Math.min(GOVMAP_CALL_TIMEOUT_MS, budget - 500)),
+          overpass(q, Math.min(6000, budget - 500)),
           budget, null
         ).then(function (data) {
           if (!data) return fallback();
           var best = null;
           ((data && data.elements) || []).forEach(function (el) {
-            if (!el.geometry || !el.tags || !el.tags.ref) return;
-            var ref = String(el.tags.ref).split(";")[0].trim();
-            if (!/^\d+[א-ת]?$/.test(ref)) return;
+            if (!el.geometry || !el.tags) return;
+            var ref = null;
+            if (el.tags.ref) {
+              var rm = /(\d+[א-ת]?)/
+                .exec(String(el.tags.ref).split(";")[0]);
+              if (rm) ref = rm[1];
+            }
+            if (!ref) ref = roadRefFromName(el.tags.name);
+            if (!ref) return;
             var pts = el.geometry.map(function (g) {
               return [g.lat, g.lon];
             });
@@ -7631,7 +7694,6 @@
           return;
         }
         showClickedStone("בודק אבן ק״מ…", "");
-        var tapStart = Date.now();
         /* last-resort watchdog: whatever hangs above, the strip
            leaves "בודק אבן ק״מ…" within the 8 s ceiling and says
            so, with the diagnostic, instead of sitting there */
@@ -7655,22 +7717,20 @@
             } catch (err) {}
           }, ms);
         });
-        /* stones get up to 6.5 s of the tap's 8 s ceiling; the
-           road lookup then gets whatever is left, so the strip
-           always renders — partial result included — in time */
+        /* stones get up to 6.5 s of the tap's 8 s ceiling, and the
+           road lookup runs in parallel with them — starting it only
+           after the stones arrived left it a starved budget, OSM
+           timed out, and a נתיבי איילון stone on road 20 rendered
+           as a bare "אבן ק״מ X" with no road number (2026-12-20) */
+        var roadPromise = govmapClickRoad(click,
+          GOVMAP_CLICK_TIMEOUT_MS - 500);
         queryClickedStones(click, GOVMAP_CLICK_TIMEOUT_MS - 1500)
           .then(function (result) {
           if (seq !== govmapState.clickSeq) return;
           var stones = result.stones, diag = result.diag;
           var needsRoad = stones.some(function (st) { return !st.road; });
-          /* minus a render reserve, so a road lookup that uses
-             its whole budget still renders before the watchdog */
-          var roadBudget = GOVMAP_CLICK_TIMEOUT_MS - 300 -
-            (Date.now() - tapStart);
-          var roadPromise = needsRoad
-            ? govmapClickRoad(click, roadBudget)
-            : Promise.resolve(null);
-          return roadPromise.then(function (clickRoad) {
+          return (needsRoad ? roadPromise : Promise.resolve(null))
+            .then(function (clickRoad) {
           if (seq !== govmapState.clickSeq) return;
           if (clickRoad) {
             stones.forEach(function (st) {
@@ -7678,6 +7738,16 @@
             });
             diag += " | road=" + clickRoad;
           }
+          /* still no road (OSM silent, device road unknown): the
+             layer/place default completes it — נתיבי איילון in the
+             Ayalon area is road 20, north of שפיים road 2 — so the
+             strip always shows "כביש <מספר> · אבן ק״מ X" */
+          stones.forEach(function (st) {
+            if (!st.road) {
+              st.road = stoneFallbackRoad(st, click) ||
+                corridorRoad(click, st.dir);
+            }
+          });
           /* The same stone answers several of the parallel queries
              (identifier forms, two channels) — collapse duplicates
              by road+km+direction, keeping the copy with the most
@@ -7689,7 +7759,19 @@
           stones.forEach(function (st) {
             var k = (st.road || "") + "|" + stoneKmText(st.km) +
               "|" + (st.dir || "");
-            if (!byKey[k] || st.dist < byKey[k].dist) byKey[k] = st;
+            var prev = byKey[k];
+            if (!prev || st.dist < prev.dist) {
+              /* keep the most precise copy, but never lose a road
+                 number or layer another copy of the stone carried */
+              if (prev) {
+                st.road = st.road || prev.road;
+                st.layer = st.layer || prev.layer;
+              }
+              byKey[k] = st;
+            } else {
+              prev.road = prev.road || st.road;
+              prev.layer = prev.layer || st.layer;
+            }
           });
           var sorted = Object.keys(byKey).map(function (k) {
             return byKey[k];
@@ -8050,8 +8132,15 @@
         var s = String(name).replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
         var m = /^כביש\s+(\d+[א-ת]?)$/.exec(s);
         if (m) return m[1];
-        s = s.replace(/^(כביש|דרך)\s+/, "");
-        return KNOWN_ROAD_NAMES[s] || null;
+        /* "דרך איילון צפון" / "נתיבי איילון דרום" / "כביש החוף":
+           drop the road prefix and a trailing direction word, then
+           match the known name */
+        var hadPrefix = /^(כביש|דרך|נתיבי)\s+/.test(s);
+        s = s.replace(/^(כביש|דרך)\s+/, "")
+             .replace(/\s+(צפון|דרום|מזרח|מערב)$/, "");
+        if (KNOWN_ROAD_NAMES[s]) return KNOWN_ROAD_NAMES[s];
+        if (hadPrefix && /^נתיבי איילון/.test(s)) return "20";
+        return null;
       }
 
       /* geometry helpers (meters, local flat-earth approximation) */
@@ -8299,7 +8388,11 @@
           }
           locEls.km.hidden = false;
           if (roadInfo.stone) {
-            locEls.kmValue.textContent = "אבן ק״מ " + fmtKm(roadInfo.stone.km) +
+            /* the road number travels with the stone everywhere it
+               is shown, not only in the headline */
+            locEls.kmValue.textContent =
+              (roadInfo.ref ? "כביש " + roadInfo.ref + " · " : "") +
+              "אבן ק״מ " + fmtKm(roadInfo.stone.km) +
               " · במרחק כ־" + Math.round(roadInfo.stone.dist) + " מ׳";
             locEls.kmNote.textContent =
               "הק״מ לפי אבן הק״מ הקרובה ביותר על הכביש (GovMap) — לאמת מול השילוט בשטח";
@@ -8537,6 +8630,32 @@
             });
             if (!dup) roadInfo.stones.push(st);
           });
+          if (!roadInfo.ref) {
+            /* No numbered road identified yet (OSM slow/silent, the
+               address named no road): a close stone completes the
+               road number — its own road field, else the layer/
+               place default (נתיבי איילון in the Ayalon area is
+               road 20, north of שפיים road 2) — so the headline
+               shows "כביש 20 · ק״מ X" instead of a bare stone. The
+               nearest-way lookup still outranks this provisional
+               number and corrects it when it answers. */
+            var near = roadInfo.stones.filter(function (st) {
+              return st.dist <= 700;
+            }).sort(function (a, b) { return a.dist - b.dist; });
+            for (var i = 0; i < near.length && !roadInfo.ref; i++) {
+              var inferred = stoneFallbackRoad(near[i],
+                  govmapState.itm) ||
+                corridorRoad(govmapState.itm, near[i].dir);
+              if (inferred) {
+                roadInfo.ref = inferred;
+                if (!roadInfo.name) {
+                  roadInfo.name = inferred === "20" ? "איילון"
+                    : inferred === "2" ? "החוף"
+                    : inferred === "6" ? "חוצה ישראל" : null;
+                }
+              }
+            }
+          }
           if (applyStone()) {
             clearKmWatchdog();
             if (estimateTimer) { clearTimeout(estimateTimer); estimateTimer = null; }
@@ -8559,15 +8678,18 @@
             ['מספרכביש', 'כביש', 'road', 'route'], true));
           /* נתיבי איילון stones (roads 2/20) carry no road number;
              leave it open — applyStone attributes the nearest one
-             to the current road instead of guessing road 20 */
-          if (road == null && layerName === "road6_kmstone") road = "6";
+             to the current road, and addStones completes the road
+             from the layer/place only if no road was identified */
+          if (road == null && stoneLayerKind(layerName) ===
+              "road6_kmstone") road = "6";
           var km = stoneNumber(stoneFieldFuzzy(fields,
             ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'insign_num',
              'even_km', 'km', 'milestone'],
             ['אבן', 'קמ', 'km', 'milestone', 'insign'], true));
           if (isNaN(km) || dist == null || isNaN(dist)) return null;
           return { road: road == null ? null : String(road),
-                   km: km, dist: dist };
+                   km: km, dist: dist,
+                   layer: stoneLayerKind(layerName) };
         }
         function parseEntitiesByPoint(data) {
           var out = [];
