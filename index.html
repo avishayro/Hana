@@ -1479,8 +1479,10 @@
       </div>
 
       <div id="offensesView">
+      <div id="popularSection">
       <h2 class="section-label chips-label">חיפושים נפוצים</h2>
       <nav class="chips" id="chips" aria-label="חיפושים נפוצים"></nav>
+      </div>
 
 
       <div class="count-row">
@@ -2161,6 +2163,7 @@
         viewFavs: document.getElementById("viewFavs"),
         favCount: document.getElementById("favCount"),
         chips: document.getElementById("chips"),
+        popularSection: document.getElementById("popularSection"),
         count: document.getElementById("count"),
         clearAll: document.getElementById("clearAll"),
         viewTemplates: document.getElementById("viewTemplates"),
@@ -3114,7 +3117,10 @@
         renderRecent();
       }
       function renderRecent() {
-        if (!recentSearches.length) {
+        // Recent searches belong to the all-sections tab only; on the
+        // favorites / templates / location tabs they stay hidden (also
+        // while a search typed over those tabs shows its results).
+        if (!recentSearches.length || state.view !== "all") {
           els.recentSection.hidden = true;
           els.recentChips.innerHTML = "";
           return;
@@ -5388,6 +5394,7 @@
         var inTemplates = !searching && state.view === "templates";
         var inLocation = state.view === "location" && (!searching || state.locationOpen);
         els.offensesView.hidden = inTemplates || inLocation;
+        els.popularSection.hidden = state.view !== "all";
         els.templatesView.hidden = !inTemplates;
         els.locationView.hidden = !inLocation;
         if (inTemplates) { renderTemplates(); return; }
