@@ -1366,6 +1366,17 @@
       .loc-stone-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
       .loc-stone-note { margin-top: 2px; font-size: .98rem; font-weight: 700; color: var(--accent); }
       .loc-stone-note:empty { display: none; }
+      /* temporary field diagnostic for the km-stone tap lookup:
+         what GovMap actually returned, small and LTR */
+      .loc-stone-diag {
+        margin-top: 8px;
+        font-size: .72rem;
+        line-height: 1.5;
+        color: var(--ink-2);
+        overflow-wrap: anywhere;
+        unicode-bidi: plaintext;
+      }
+      .loc-stone-diag[hidden] { display: none; }
       .loc-stone-choices {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -1603,6 +1614,7 @@
               <div class="loc-stone-value" id="locStoneValue"></div>
               <div class="loc-stone-choices" id="locStoneChoices" hidden></div>
               <div class="loc-stone-note" id="locStoneNote"></div>
+              <div class="loc-stone-diag" id="locStoneDiag" dir="ltr" hidden></div>
             </div>
             <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
             <p class="loc-govmap-hint">לחיצה על המפה תציג את אבני הק״מ הקרובות ללחיצה — אם יש כמה, בוחרים את המתאימה</p>
@@ -6336,7 +6348,8 @@
         stone: document.getElementById("locStone"),
         stoneValue: document.getElementById("locStoneValue"),
         stoneChoices: document.getElementById("locStoneChoices"),
-        stoneNote: document.getElementById("locStoneNote")
+        stoneNote: document.getElementById("locStoneNote"),
+        stoneDiag: document.getElementById("locStoneDiag")
       };
       var locState = { tried: false, busy: false, seq: 0 };
 
@@ -6374,10 +6387,29 @@
          the strip stays the one answer. */
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
+      /* Per the GovMap API docs (api.govmap.gov.il, appendix A and
+         getPublicLayers): a layer is addressed in API calls by its
+         alias — for layers without a named alias that is
+         "layer_<id>" (e.g. layer_173), NOT by the internal REST
+         name ("milestones") and not by the bare numeric id.
+         Querying getLayerData with the internal names answered
+         empty for a tap exactly on a road-2 stone (2026-12-20).
+         The alias is also resolved live via getPublicLayers below
+         and every identifier form is tried. */
+      var GOVMAP_STONE_LAYERS = [
+        { id: "173", name: "milestones" },
+        { id: "200709", name: "road6_kmstone" },
+        { id: "200708", name: "netiveyayalon" }
+      ];
+      var GOVMAP_LAYER_NAMES = GOVMAP_STONE_LAYERS.map(function (l) {
+        return "layer_" + l.id;
+      });
       var govmapState = { script: "idle", created: false, loaded: false,
                           failed: false, itm: null, onLoaded: null,
                           clickSeq: 0, lastClickKey: "", lastClickAt: 0,
-                          extent: null, containerBound: false };
+                          extent: null, containerBound: false,
+                          aliases: null, aliasPromise: null,
+                          aliasDiag: "" };
 
       /* WGS84 (GPS) -> ITM (EPSG:2039): inverse Helmert datum shift
          (Israel 1993 -> WGS 84 towgs84 parameters, applied in reverse),
@@ -6427,6 +6459,70 @@
             (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * Math.pow(A, 4) / 24 +
             (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6) / 720))
         };
+      }
+
+      /* ITM -> WGS84, the inverse of wgs84ToItm above (inverse
+         Transverse Mercator series on GRS80, then the Helmert datum
+         shift applied forward). Used to ask OSM which numbered road
+         a tapped stone stands on — the נתיבי איילון stones carry a
+         direction but no road number. Round-trips to <1 m. */
+      function itmToWgs84(x, y) {
+        var rad = Math.PI / 180, a = 6378137;
+        var f = 1 / 298.257222101, e2 = f * (2 - f); // GRS80
+        var ep2 = e2 / (1 - e2);
+        var lat0 = 31.7343936111111 * rad, lon0 = 35.2045169444444 * rad;
+        var k0 = 1.0000067;
+        function meridional(t) {
+          var e4 = e2 * e2, e6 = e4 * e2;
+          return a * ((1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * t -
+            (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * t) +
+            (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * t) -
+            (35 * e6 / 3072) * Math.sin(6 * t));
+        }
+        var M = meridional(lat0) + (y - 626907.39) / k0;
+        var mu = M / (a * (1 - e2 / 4 - 3 * e2 * e2 / 64 -
+                           5 * e2 * e2 * e2 / 256));
+        var e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+        var phi1 = mu +
+          (3 * e1 / 2 - 27 * Math.pow(e1, 3) / 32) * Math.sin(2 * mu) +
+          (21 * e1 * e1 / 16 - 55 * Math.pow(e1, 4) / 32) *
+            Math.sin(4 * mu) +
+          (151 * Math.pow(e1, 3) / 96) * Math.sin(6 * mu) +
+          (1097 * Math.pow(e1, 4) / 512) * Math.sin(8 * mu);
+        var s1 = Math.sin(phi1), c1 = Math.cos(phi1), t1 = Math.tan(phi1);
+        var N1 = a / Math.sqrt(1 - e2 * s1 * s1);
+        var R1 = a * (1 - e2) / Math.pow(1 - e2 * s1 * s1, 1.5);
+        var T1 = t1 * t1, C1 = ep2 * c1 * c1;
+        var D = (x - 219529.584) / (N1 * k0);
+        var phi = phi1 - (N1 * t1 / R1) * (D * D / 2 -
+          (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * ep2) *
+            Math.pow(D, 4) / 24 +
+          (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * ep2 -
+           3 * C1 * C1) * Math.pow(D, 6) / 720);
+        var lam = lon0 + (D - (1 + 2 * T1 + C1) * Math.pow(D, 3) / 6 +
+          (5 - 2 * C1 + 28 * T1 - 8 * C1 * C1 + 8 * ep2 + 24 * T1 * T1) *
+            Math.pow(D, 5) / 120) / c1;
+        /* geodetic (Israel 1993 / GRS80) -> ECEF -> Helmert -> WGS84 */
+        var s = Math.sin(phi);
+        var N = a / Math.sqrt(1 - e2 * s * s);
+        var X = N * Math.cos(phi) * Math.cos(lam);
+        var Y = N * Math.cos(phi) * Math.sin(lam);
+        var Z = N * (1 - e2) * s;
+        var rx = -0.3132 / 3600 * rad, ry = -1.85274 / 3600 * rad,
+            rz = 1.67299 / 3600 * rad, k = 1 - 5.4262e-6;
+        var Xw = 23.772 + k * (X - rz * Y + ry * Z);
+        var Yw = 17.49 + k * (rz * X + Y - rx * Z);
+        var Zw = 17.859 + k * (-ry * X + rx * Y + Z);
+        f = 1 / 298.257223563; e2 = f * (2 - f); // WGS84
+        var lon = Math.atan2(Yw, Xw);
+        var p = Math.sqrt(Xw * Xw + Yw * Yw);
+        var lat = Math.atan2(Zw, p * (1 - e2));
+        for (var i = 0; i < 10; i++) {
+          s = Math.sin(lat);
+          N = a / Math.sqrt(1 - e2 * s * s);
+          lat = Math.atan2(Zw, p * (1 - e2 * N / (N + p / Math.cos(lat) - N)));
+        }
+        return { lat: lat / rad, lon: lon / rad };
       }
 
       function govmapFallback(msg) {
@@ -6518,9 +6614,15 @@
       function govmapClickPoint(e) {
         return govmapPointFrom(e, 0);
       }
-      function showClickedStone(value, note) {
+      function showClickedStone(value, note, diag) {
         locEls.stoneValue.textContent = value;
         locEls.stoneNote.textContent = note || "";
+        /* temporary diagnostic line: what the lookup actually got
+           back from GovMap, so a field failure is visible as-is */
+        if (locEls.stoneDiag) {
+          locEls.stoneDiag.textContent = diag || "";
+          locEls.stoneDiag.hidden = !diag;
+        }
         /* a plain message (checking / not found / one stone) replaces
            any choice buttons from the previous tap */
         locEls.stoneChoices.innerHTML = "";
@@ -6545,8 +6647,22 @@
         return Math.abs(km - Math.round(km)) < 0.05
           ? String(Math.round(km)) : km.toFixed(1);
       }
+      function stoneDirText(dir) {
+        var d = String(dir || "").trim().toUpperCase();
+        if (d === "NB" || d === "N") return "צפונה";
+        if (d === "SB" || d === "S") return "דרומה";
+        if (d === "EB" || d === "E") return "מזרחה";
+        if (d === "WB" || d === "W") return "מערבה";
+        return dir ? String(dir).trim() : "";
+      }
       function stoneLabel(st) {
-        return "כביש " + st.road + " · אבן ק״מ " + stoneKmText(st.km);
+        /* the נתיבי איילון layer (road 2 / road 20 stones) carries
+           no road number, only a direction — the road is filled in
+           from the map when it can be, and never guessed as 20 */
+        var label = (st.road ? "כביש " + st.road + " · " : "") +
+          "אבן ק״מ " + stoneKmText(st.km);
+        var dir = stoneDirText(st.dir);
+        return dir ? label + " · " + dir : label;
       }
       function stoneDistText(dist) {
         return dist >= 950
@@ -6560,10 +6676,11 @@
          the tap first and marked, and let the user choose; tapping a
          choice puts it in the headline and keeps the buttons up so
          the choice can be switched. */
-      function showClickedStoneChoices(candidates) {
+      function showClickedStoneChoices(candidates, diag) {
         showClickedStone(
           "נמצאו " + candidates.length + " אבני ק״מ ליד הלחיצה",
-          "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון");
+          "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון",
+          diag);
         var box = locEls.stoneChoices;
         box.innerHTML = "";
         candidates.forEach(function (st, i) {
@@ -6658,7 +6775,12 @@
       }
       function stoneLayerRoad(name) {
         var n = String(name || "");
-        if (/netiveyayalon|200708|איילון/.test(n)) return "20";
+        /* נתיבי איילון (200708) holds the stones of both road 20
+           and road 2 (verified live 2026-12-20: אבן 43 NB/SB at
+           מחלף גשר השלום) and its entities carry no road number —
+           attributing them to road 20 names the wrong road on
+           road 2, so the road stays open and is filled from the
+           map. Only the road-6 layer is road-specific. */
         if (/road6|200709|כביש 6/.test(n)) return "6";
         return null;
       }
@@ -6695,11 +6817,23 @@
             ["coordy", "latitude"], true));
         }
         var pt = govmapNormalizePoint(cx, cy);
+        if (!pt && typeof ent.geom === "string") {
+          /* identify answers geom as WKT in ITM:
+             "POINT (179682.67 664037.95)" (docs example) */
+          var gm = /POINT\s*\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*\)/i
+            .exec(ent.geom);
+          if (gm) pt = govmapNormalizePoint(Number(gm[1]),
+                                            Number(gm[2]));
+        }
         if (pt) {
           var dx = pt.x - click.x, dy = pt.y - click.y;
           return Math.sqrt(dx * dx + dy * dy);
         }
         var d = ent.distance != null ? ent.distance : ent.Distance;
+        if (d == null && fields) {
+          d = stoneFieldFuzzy(fields, ["distance", "Distance", "מרחק"],
+                              ["distance", "מרחק"], true);
+        }
         if (d != null && isFinite(Number(d))) {
           /* the service's distance is in projected units, ~18% long
              at this latitude */
@@ -6758,15 +6892,33 @@
             } else {
               fields = ent; /* road/km as direct properties */
             }
+            /* fields may arrive under their internal English ids
+               (roadnum / insign_num / even_km / direction, per the
+               layers' fieldsMapping) instead of the Hebrew display
+               names — translate through the group's mapping when
+               present, and match the ids directly below as well */
+            if (group.fieldsMapping &&
+                typeof group.fieldsMapping === "object") {
+              var mapped = {};
+              for (var fk in fields) {
+                if (Object.prototype.hasOwnProperty.call(fields, fk)) {
+                  mapped[group.fieldsMapping[fk] || fk] = fields[fk];
+                }
+              }
+              fields = mapped;
+            }
             var road = stoneRoadText(stoneFieldFuzzy(fields,
-              ['מספר כביש', 'כביש', 'road_num', 'road_number', 'road',
-               'route'],
+              ['מספר כביש', 'כביש', 'roadnum', 'road_num',
+               'road_number', 'road', 'route'],
               ['מספרכביש', 'כביש', 'road', 'route'], true));
             if (road == null) road = stoneLayerRoad(name);
             var km = stoneNumber(stoneFieldFuzzy(fields,
-              ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'km', 'km_num',
-               'milestone'],
-              ['אבן', 'קמ', 'km', 'milestone'], true));
+              ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'insign_num',
+               'even_km', 'km', 'km_num', 'milestone'],
+              ['אבן', 'קמ', 'km', 'milestone', 'insign'], true));
+            var dir = stoneFieldFuzzy(fields,
+              ['כיוון', 'direction', 'dir'], ['כיוון', 'direction'],
+              false);
             if (road == null || isNaN(km)) {
               /* last resort: identify-style entities that carry the
                  stone only as a title, e.g. "אבן ק״מ 35" */
@@ -6783,95 +6935,311 @@
                 if (kmMatch) km = parseFloat(kmMatch[1]);
               }
             }
-            if (road == null || road === "" || isNaN(km)) return;
+            /* a stone with no road number (נתיבי איילון layer) is
+               still a stone — dropping it here is what read as
+               "לא נמצאה אבן ק״מ" on road 2; the road is filled in
+               from the map by the caller */
+            if (isNaN(km)) return;
             out.push({
-              road: road,
+              road: road || null,
               km: km,
+              dir: dir != null && String(dir).trim()
+                ? String(dir).trim() : null,
               dist: clickedStoneDistance(ent, click, fields)
             });
           });
         });
         return out;
       }
+      /* Resolve each stone layer's API alias live, per the docs:
+         getPublicLayers returns {id, alias, name} for every public
+         layer and the alias is "the layer identifier to use in API
+         calls". Cached after the first answer; failures leave the
+         documented layer_<id> form, which is tried regardless. */
+      function govmapStoneAliases() {
+        if (govmapState.aliases) {
+          return Promise.resolve(govmapState.aliases);
+        }
+        if (govmapState.aliasPromise) return govmapState.aliasPromise;
+        if (!window.govmap ||
+            typeof window.govmap.getPublicLayers !== "function" ||
+            !GOVMAP_TOKEN) {
+          govmapState.aliasDiag = "getPublicLayers unavailable";
+          govmapState.aliases = {};
+          return Promise.resolve(govmapState.aliases);
+        }
+        var call;
+        try {
+          call = window.govmap.getPublicLayers(GOVMAP_TOKEN);
+        } catch (err) {
+          govmapState.aliasDiag = "getPublicLayers threw";
+          govmapState.aliases = {};
+          return Promise.resolve(govmapState.aliases);
+        }
+        govmapState.aliasPromise = Promise.race([
+          Promise.resolve(call),
+          new Promise(function (resolve) {
+            setTimeout(function () { resolve(null); }, 5000);
+          })
+        ]).then(function (resp) {
+          var list = Array.isArray(resp) ? resp
+            : resp && Array.isArray(resp.data) ? resp.data : null;
+          var aliases = {};
+          if (list) {
+            list.forEach(function (l) {
+              if (l && l.id != null && l.alias) {
+                aliases[String(l.id)] = String(l.alias);
+              }
+            });
+            govmapState.aliasDiag = "aliases " +
+              GOVMAP_STONE_LAYERS.map(function (l) {
+                return l.id + "=" + (aliases[l.id] || "?");
+              }).join(" ");
+          } else {
+            govmapState.aliasDiag = "getPublicLayers: " +
+              (resp == null ? "no answer"
+                : "unexpected shape " +
+                  Object.keys(Object(resp)).slice(0, 5).join(","));
+          }
+          govmapState.aliases = aliases;
+          return aliases;
+        }).catch(function (err) {
+          govmapState.aliasDiag = "getPublicLayers error: " +
+            String(err && err.message || err).slice(0, 80);
+          govmapState.aliases = {};
+          return govmapState.aliases;
+        });
+        return govmapState.aliasPromise;
+      }
+      /* One-line summary of a GovMap answer for the temporary
+         diagnostic strip: error code, entity count, field names. */
+      function govmapRespDiag(label, resp, parsed) {
+        if (resp == null) return label + ": no answer";
+        var parts = [label + ":"];
+        if (resp.errorCode != null) parts.push("err=" + resp.errorCode);
+        if (resp.status != null) parts.push("status=" + resp.status);
+        if (resp.message) {
+          parts.push("msg=" + String(resp.message).slice(0, 60));
+        }
+        var data = resp.data !== undefined ? resp.data : resp;
+        if (Array.isArray(data)) {
+          var ents = 0, fields = [];
+          data.forEach(function (g) {
+            if (g && Array.isArray(g.entities)) {
+              ents += g.entities.length;
+              var e0 = g.entities[0];
+              if (e0 && Array.isArray(e0.fields)) {
+                e0.fields.forEach(function (f) {
+                  if (f && f.fieldName) fields.push(f.fieldName);
+                });
+              } else if (e0 && typeof e0 === "object") {
+                fields = fields.concat(Object.keys(e0).slice(0, 8));
+              }
+            } else if (g && typeof g === "object") {
+              ents++;
+              if (!fields.length) {
+                fields = Object.keys(g).slice(0, 8);
+              }
+            }
+          });
+          parts.push("data[" + data.length + "] entities=" + ents);
+          if (fields.length) {
+            parts.push("fields=" + fields.slice(0, 6).join("/"));
+          }
+        } else if (data && typeof data === "object") {
+          parts.push("keys=" + Object.keys(data).slice(0, 6).join(","));
+        } else {
+          parts.push(String(data).slice(0, 40));
+        }
+        parts.push("parsed=" + parsed);
+        return parts.join(" ");
+      }
       function queryClickedStones(click) {
-        var names = ["milestones", "road6_kmstone", "netiveyayalon"];
-        var ids = ["173", "200709", "200708"];
-        var hebrew = ["אבני ק״מ", "אבני ק״מ כביש 6", "נתיבי איילון"];
+        var diag = ["click ITM " + Math.round(click.x) + "," +
+                    Math.round(click.y)];
         var settle = function (call) {
           return Promise.race([
             Promise.resolve(call),
             new Promise(function (resolve) {
               setTimeout(function () { resolve(null); }, 6000);
             })
-          ]).catch(function () { return null; });
+          ]).catch(function (err) {
+            return { __error: String(err && err.message || err) };
+          });
         };
         var flatten = function (lists) {
           var all = [];
           lists.forEach(function (list) { all = all.concat(list); });
           return all;
         };
-        var layerQuery = function (layer, radius) {
+        var layerQuery = function (layer, radius, layerName) {
           var call;
           try {
+            /* signature per the docs: getLayerData({LayerName,
+               Point:{x,y}, Radius}) — LayerName is the layer
+               alias, Point is ITM, Radius is meters */
             call = window.govmap.getLayerData({
               LayerName: layer,
               Point: { x: click.x, y: click.y },
               Radius: radius
             }, "govmapMap");
-          } catch (err) { return Promise.resolve([]); }
+          } catch (err) {
+            diag.push(layer + " r" + radius + ": threw");
+            return Promise.resolve([]);
+          }
           return settle(call).then(function (resp) {
-            return parseClickedStones(resp, String(layer), click);
+            var stones = resp && resp.__error ? []
+              : parseClickedStones(resp, layerName || String(layer),
+                                   click);
+            diag.push(resp && resp.__error
+              ? layer + " r" + radius + ": error " +
+                resp.__error.slice(0, 60)
+              : govmapRespDiag(layer + " r" + radius, resp,
+                               stones.length));
+            return stones;
           });
         };
-        var identifyQuery = function (layers) {
+        var identifyQuery = function (layers, label) {
           if (typeof window.govmap.identifyByXYAndLayer !== "function") {
+            diag.push(label + ": unavailable");
             return Promise.resolve([]);
           }
           var call;
           try {
             call = window.govmap.identifyByXYAndLayer(
               click.x, click.y, layers, "govmapMap");
-          } catch (err) { return Promise.resolve([]); }
+          } catch (err) {
+            diag.push(label + ": threw");
+            return Promise.resolve([]);
+          }
           return settle(call).then(function (resp) {
-            return parseClickedStones(resp, null, click);
+            var stones = resp && resp.__error ? []
+              : parseClickedStones(resp, null, click);
+            diag.push(resp && resp.__error
+              ? label + ": error " + resp.__error.slice(0, 60)
+              : govmapRespDiag(label, resp, stones.length));
+            return stones;
           });
         };
-        /* Stage 1: the stone layers by their internal names, at a
-           tight radius (a tap on the icon itself) and a wide one —
-           stones stand 1 km apart, a finger tap is imprecise, and
-           the nearest stone to the tap wins either way. A single
-           500 m query answered empty for a tap on a road-2 stone
-           (2026-12-20), so no stage relies on one radius or one
-           layer name alone. */
-        var jobs = [];
-        names.forEach(function (name) {
-          jobs.push(layerQuery(name, 250));
-          jobs.push(layerQuery(name, 2000));
-        });
-        return Promise.all(jobs).then(flatten).then(function (all) {
-          if (all.length) return all;
-          /* Stage 2: the same layers by numeric id and by their
-             Hebrew catalog names, plus identify at the tap point —
-             in case getLayerData does not recognize the internal
-             names on this channel. */
-          var jobs2 = [];
-          ids.concat(hebrew).forEach(function (layer) {
-            jobs2.push(layerQuery(layer, 2000));
+        var identifyAllQuery = function () {
+          /* identify against every layer switched on in the map —
+             the stones are visible, so this channel sees them
+             even if a layer identifier form is wrong elsewhere */
+          if (typeof window.govmap.identifyByXY !== "function") {
+            diag.push("identifyXY: unavailable");
+            return Promise.resolve([]);
+          }
+          var call;
+          try {
+            call = window.govmap.identifyByXY(click.x, click.y,
+                                              "govmapMap");
+          } catch (err) {
+            diag.push("identifyXY: threw");
+            return Promise.resolve([]);
+          }
+          return settle(call).then(function (resp) {
+            var stones = resp && resp.__error ? []
+              : parseClickedStones(resp, null, click);
+            diag.push(resp && resp.__error
+              ? "identifyXY: error " + resp.__error.slice(0, 60)
+              : govmapRespDiag("identifyXY", resp, stones.length));
+            return stones;
           });
-          jobs2.push(identifyQuery(names));
-          jobs2.push(identifyQuery(ids));
-          return Promise.all(jobs2).then(flatten);
-        }).then(function (all) {
-          if (all.length) return all;
-          /* Stage 3: widen to 8 km so the strip can still answer
-             with the nearest stone and its distance instead of a
-             failure message. */
-          var jobs3 = [];
-          names.concat(ids).forEach(function (layer) {
-            jobs3.push(layerQuery(layer, 8000));
+        };
+        return govmapStoneAliases().then(function (aliases) {
+          if (govmapState.aliasDiag) diag.push(govmapState.aliasDiag);
+          /* every identifier form the docs allow, per layer: the
+             live alias, layer_<id>, the internal REST name, the
+             bare id — a tap on a visible stone must not answer
+             empty because one form is not recognized */
+          var variants = GOVMAP_STONE_LAYERS.map(function (l) {
+            var forms = [];
+            [aliases[l.id], "layer_" + l.id, l.name, l.id]
+              .forEach(function (f) {
+                if (f && forms.indexOf(f) === -1) forms.push(f);
+              });
+            return { layer: l, forms: forms };
           });
-          return Promise.all(jobs3).then(flatten);
+          var aliasForms = variants.map(function (v) {
+            return v.forms[0];
+          });
+          /* Stage 1: all identifier forms at 1 km (stones stand
+             1 km apart; the nearest to the tap wins) plus both
+             identify channels at the tap point. */
+          var jobs = [];
+          variants.forEach(function (v) {
+            v.forms.forEach(function (form) {
+              jobs.push(layerQuery(form, 1000, v.layer.name));
+            });
+          });
+          jobs.push(identifyQuery(aliasForms,
+                                  "identify[" + aliasForms.join(",") +
+                                  "]"));
+          jobs.push(identifyAllQuery());
+          return Promise.all(jobs).then(flatten).then(function (all) {
+            if (all.length) return all;
+            /* Stage 2: widen to 3 km on the documented forms. */
+            var jobs2 = [];
+            variants.forEach(function (v) {
+              jobs2.push(layerQuery(v.forms[0], 3000, v.layer.name));
+              jobs2.push(layerQuery("layer_" + v.layer.id, 3000,
+                                    v.layer.name));
+            });
+            return Promise.all(jobs2).then(flatten);
+          }).then(function (all) {
+            if (all.length) return all;
+            /* Stage 3: 8 km, so the strip can still answer with
+               the nearest stone and its distance. */
+            var jobs3 = variants.map(function (v) {
+              return layerQuery(v.forms[0], 8000, v.layer.name);
+            });
+            return Promise.all(jobs3).then(flatten);
+          });
+        }).then(function (stones) {
+          return { stones: stones, diag: diag.join(" | ") };
         });
+      }
+      /* Which numbered road does this tap stand on? Needed for the
+         נתיבי איילון stones, which carry a direction but no road
+         number (road 2 and road 20 share the layer). Ask OSM for
+         the nearest numbered highway way to the tap; fall back to
+         the device's own road when the tap is near the device. */
+      function govmapClickRoad(click) {
+        var fallback = function () {
+          if (govmapState.itm) {
+            var dx = click.x - govmapState.itm.x;
+            var dy = click.y - govmapState.itm.y;
+            if (Math.sqrt(dx * dx + dy * dy) <= 2000 && locEls.road) {
+              var m = /כביש\s*0*(\d+[א-ת]?)/
+                .exec(locEls.road.textContent || "");
+              if (m) return m[1];
+            }
+          }
+          return null;
+        };
+        var ll;
+        try { ll = itmToWgs84(click.x, click.y); }
+        catch (err) { return Promise.resolve(fallback()); }
+        if (typeof overpass !== "function") {
+          return Promise.resolve(fallback());
+        }
+        var q = "[out:json][timeout:8];way(around:180," +
+          ll.lat.toFixed(6) + "," + ll.lon.toFixed(6) +
+          ')[\"highway\"][\"ref\"];out tags geom;';
+        return overpass(q, 7000).then(function (data) {
+          var best = null;
+          ((data && data.elements) || []).forEach(function (el) {
+            if (!el.geometry || !el.tags || !el.tags.ref) return;
+            var ref = String(el.tags.ref).split(";")[0].trim();
+            if (!/^\d+[א-ת]?$/.test(ref)) return;
+            var pts = el.geometry.map(function (g) {
+              return [g.lat, g.lon];
+            });
+            var d = lineDistM(ll.lat, ll.lon, pts);
+            if (!best || d < best.dist) best = { ref: ref, dist: d };
+          });
+          return best ? best.ref : fallback();
+        }).catch(function () { return fallback(); });
       }
       function onGovmapClick(e) {
         var click = govmapClickPoint(e);
@@ -6906,31 +7274,47 @@
             } catch (err) {}
           }, ms);
         });
-        queryClickedStones(click).then(function (stones) {
+        queryClickedStones(click).then(function (result) {
           if (seq !== govmapState.clickSeq) return;
+          var stones = result.stones, diag = result.diag;
+          var needsRoad = stones.some(function (st) { return !st.road; });
+          var roadPromise = needsRoad
+            ? govmapClickRoad(click) : Promise.resolve(null);
+          return roadPromise.then(function (clickRoad) {
+          if (seq !== govmapState.clickSeq) return;
+          if (clickRoad) {
+            stones.forEach(function (st) {
+              if (!st.road) st.road = clickRoad;
+            });
+            diag += " | road=" + clickRoad;
+          }
           /* The same stone answers several of the parallel queries
-             (two radii, sometimes two channels) — collapse duplicates
-             by road+km, keeping the copy with the most precise
-             distance to the tap, then rank by that distance. Two
-             distinct stones with the same road+km (the two
-             carriageways) read identically, so one entry is enough. */
+             (identifier forms, two channels) — collapse duplicates
+             by road+km+direction, keeping the copy with the most
+             precise distance to the tap, then rank by that
+             distance. Direction stays in the key: on road 2 the
+             two carriageways' stones share road+km and differ only
+             by direction (NB/SB), and both must be offered. */
           var byKey = {};
           stones.forEach(function (st) {
-            var k = st.road + "|" + stoneKmText(st.km);
+            var k = (st.road || "") + "|" + stoneKmText(st.km) +
+              "|" + (st.dir || "");
             if (!byKey[k] || st.dist < byKey[k].dist) byKey[k] = st;
           });
           var sorted = Object.keys(byKey).map(function (k) {
             return byKey[k];
           }).sort(function (a, b) {
             if (a.dist !== b.dist) return a.dist - b.dist;
-            if (a.road !== b.road) return a.road < b.road ? -1 : 1;
+            if ((a.road || "") !== (b.road || "")) {
+              return (a.road || "") < (b.road || "") ? -1 : 1;
+            }
             return a.km - b.km;
           });
           var best = sorted[0];
           if (!best) {
             /* only after the 8 km stage came back empty too */
             showClickedStone("לא נמצאה אבן ק״מ בסביבת הלחיצה",
-              "נסו ללחוץ קרוב יותר לכביש ממוספר");
+              "נסו ללחוץ קרוב יותר לכביש ממוספר", diag);
             return;
           }
           /* Stones close to the tap alongside the nearest one: on a
@@ -6949,7 +7333,7 @@
             near = sorted.slice();
           }
           if (near.length > 1) {
-            showClickedStoneChoices(near.slice(0, 4));
+            showClickedStoneChoices(near.slice(0, 4), diag);
             return;
           }
           showClickedStone(stoneLabel(best),
@@ -6958,11 +7342,13 @@
               : best.dist > 75
                 ? "האבן הקרובה ביותר ללחיצה — כ־" +
                   stoneDistText(best.dist) + " ממנה"
-                : "נבחרה ידנית מהמפה");
-        }).catch(function () {
+                : "נבחרה ידנית מהמפה", diag);
+          });
+        }).catch(function (err) {
           if (seq !== govmapState.clickSeq) return;
           showClickedStone("לא ניתן לבדוק אבן ק״מ כרגע",
-            "נסו ללחוץ שוב על האבן");
+            "נסו ללחוץ שוב על האבן",
+            "error: " + String(err && err.message || err).slice(0, 120));
         });
       }
       /* Track the visible extent (PAN / EXTENT_CHANGE payloads) so a
@@ -7038,8 +7424,11 @@
             isEmbeddedToggle: true,
             bgButton: true,
             layersMode: 4,
-            layers: GOVMAP_LAYERS,
-            visibleLayers: GOVMAP_LAYERS,
+            /* layers/visibleLayers are string[] of layer aliases
+               per the docs — layer_<id> is the documented form;
+               bare numeric ids are only for the &lay= URL form */
+            layers: GOVMAP_LAYER_NAMES,
+            visibleLayers: GOVMAP_LAYER_NAMES,
             zoomButtons: true,
             onLoad: function () {
               govmapState.loaded = true;
@@ -7067,6 +7456,9 @@
                 }
               } catch (e) {}
               govmapContainerFallback();
+              /* warm the alias cache so the first tap does not wait
+                 on getPublicLayers */
+              govmapStoneAliases();
               if (govmapState.itm) govmapApply(govmapState.itm);
               /* a pending fix may be waiting to query the km-stone
                  layers through the embedded map (getLayerData) */
@@ -7732,7 +8124,11 @@
           if (!roadInfo.ref) return false;
           var best = null;
           roadInfo.stones.forEach(function (st) {
-            if (normRoad(st.road) !== normRoad(roadInfo.ref)) return;
+            /* a stone with no road number (נתיבי איילון layer,
+               roads 2/20) counts as this road's when it is the
+               nearest stone to the device on it */
+            if (st.road != null &&
+                normRoad(st.road) !== normRoad(roadInfo.ref)) return;
             if (st.dist > 1500) return;
             if (!best || st.dist < best.dist) best = st;
           });
@@ -7764,12 +8160,15 @@
         }
         function stoneFromFields(fields, layerName, dist) {
           var road = fields['מספר כביש'];
-          if (road == null && layerName === "netiveyayalon") road = "20";
+          /* נתיבי איילון stones (roads 2/20) carry no road number;
+             leave it open — applyStone attributes the nearest one
+             to the current road instead of guessing road 20 */
           if (road == null && layerName === "road6_kmstone") road = "6";
           var km = parseFloat(fields['אבן ק"מ'] != null
             ? fields['אבן ק"מ'] : fields['מספר ק"מ']);
-          if (road == null || isNaN(km) || dist == null || isNaN(dist)) return null;
-          return { road: String(road), km: km, dist: dist };
+          if (isNaN(km) || dist == null || isNaN(dist)) return null;
+          return { road: road == null ? null : String(road),
+                   km: km, dist: dist };
         }
         function parseEntitiesByPoint(data) {
           var out = [];
@@ -7852,25 +8251,40 @@
             return Promise.reject(new Error("govmap map unavailable"));
           }
           var itm = govmapState.itm;
-          var names = ["milestones", "road6_kmstone", "netiveyayalon"];
-          return Promise.all(names.map(function (name) {
-            var call;
-            try {
-              call = window.govmap.getLayerData({
-                LayerName: name,
-                Point: { x: itm.x, y: itm.y },
-                Radius: 2000
-              }, "govmapMap");
-            } catch (e) { return []; }
-            return Promise.race([
-              Promise.resolve(call),
-              new Promise(function (resolve) {
-                setTimeout(function () { resolve(null); }, 8000);
-              })
-            ]).then(function (resp) {
-              return parseLayerData(resp, name);
-            }).catch(function () { return []; });
-          })).then(function (lists) {
+          /* LayerName is the layer alias (layer_<id> form per the
+             docs), resolved live when possible — the internal REST
+             names answered empty on this channel (2026-12-20) */
+          return govmapStoneAliases().then(function (aliases) {
+            var jobs = [];
+            GOVMAP_STONE_LAYERS.forEach(function (l) {
+              var forms = [];
+              [aliases[l.id], "layer_" + l.id, l.name].forEach(
+                function (form) {
+                  if (form && forms.indexOf(form) === -1) {
+                    forms.push(form);
+                  }
+                });
+              forms.forEach(function (form) {
+                var call;
+                try {
+                  call = window.govmap.getLayerData({
+                    LayerName: form,
+                    Point: { x: itm.x, y: itm.y },
+                    Radius: 2000
+                  }, "govmapMap");
+                } catch (e) { return; }
+                jobs.push(Promise.race([
+                  Promise.resolve(call),
+                  new Promise(function (resolve) {
+                    setTimeout(function () { resolve(null); }, 8000);
+                  })
+                ]).then(function (resp) {
+                  return parseLayerData(resp, l.name);
+                }).catch(function () { return []; }));
+              });
+            });
+            return Promise.all(jobs);
+          }).then(function (lists) {
             if (seq !== locState.seq) return;
             lists.forEach(addStones);
           });
