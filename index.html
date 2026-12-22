@@ -7910,14 +7910,19 @@
                the stone in our strip above the map */
             identifyOnClick: true,
             onClick: onGovmapClick,
-            isEmbeddedToggle: true,
-            bgButton: true,
+            /* chrome test 2026-12-22: embedded-toggle + background
+               buttons off (single-variable drag-sticking test;
+               field report on visibleLayers=[layer_173] was
+               "no change", so stone layers are restored below).
+               Revert: both back to true. */
+            isEmbeddedToggle: false,
+            bgButton: false,
             layersMode: 4,
             /* layers/visibleLayers are string[] of layer aliases
                per the docs — layer_<id> is the documented form;
                bare numeric ids are only for the &lay= URL form */
             layers: GOVMAP_LAYER_NAMES,
-            visibleLayers: ["layer_173"],
+            visibleLayers: GOVMAP_LAYER_NAMES,
             zoomButtons: true,
             onLoad: function () {
               govmapState.loaded = true;
