@@ -1346,33 +1346,13 @@
       .loc-govmap { margin: 16px 0 0; }
       .loc-govmap[hidden] { display: none; }
       .loc-govmap-map {
-        position: relative;
         height: 340px;
         border: 1px solid var(--line);
         border-radius: 12px;
         overflow: hidden;
         background: var(--surface-2);
-        touch-action: none;
-        overscroll-behavior: contain;
-        /* a drag must never turn into text selection or the
-           long-press callout mid-pan */
-        user-select: none;
-        -webkit-user-select: none;
-        -webkit-touch-callout: none;
-        -webkit-tap-highlight-color: transparent;
       }
-      .loc-govmap-map iframe {
-        width: 100% !important;
-        height: 100% !important;
-        display: block;
-        border: 0;
-        touch-action: none;
-        /* no transform: translateZ(0) here — forcing its own
-           compositing layer was a suspect for Android iframe
-           jank during pan/pinch (field report 2026-12-22) */
-      }
-      @media (max-width: 480px) { .loc-govmap-map { height: 360px; } }
-      .loc-govmap-frame { position: relative; }
+      @media (max-width: 480px) { .loc-govmap-map { height: 300px; } }
       .loc-govmap-center-btn {
         width: 100%;
         margin-top: 10px;
@@ -1401,17 +1381,11 @@
         background: var(--accent-bg);
         border: 1px solid var(--line);
         border-radius: 12px;
-        /* stable height across checking / found / not-found, so
-           the strip above the map never pushes the map around
-           under the finger between a tap and the next drag
-           (value line + note line + padding + border) */
-        min-height: 82px;
       }
       .loc-stone[hidden] { display: none; }
-      .loc-stone-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; min-height: 1.25em; font-variant-numeric: tabular-nums; }
-      /* one line is always reserved, even while the note is
-         empty ("בודק אבן ק״מ…"), so its arrival resizes nothing */
-      .loc-stone-note { margin-top: 2px; font-size: .98rem; font-weight: 700; line-height: 1.45; min-height: 1.45em; color: var(--accent); }
+      .loc-stone-value { font-size: 1.5rem; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
+      .loc-stone-note { margin-top: 2px; font-size: .98rem; font-weight: 700; color: var(--accent); }
+      .loc-stone-note:empty { display: none; }
       /* temporary field diagnostic for the km-stone tap lookup:
          what GovMap actually returned, small and LTR */
       .loc-stone-diag {
@@ -1677,9 +1651,7 @@
               <div class="loc-stone-note" id="locStoneNote"></div>
               <div class="loc-stone-diag" id="locStoneDiag" dir="ltr" hidden></div>
             </div>
-            <div class="loc-govmap-frame">
-              <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
-            </div>
+            <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
             <button type="button" class="loc-map-btn loc-govmap-center-btn" id="locGovmapCenterBtn">בדוק אבן במרכז המפה</button>
             <p class="loc-govmap-hint">גררו את המפה כך שהאבן תהיה במרכז ולחצו ״בדוק אבן במרכז המפה״ — או לחצו ישירות על האבן</p>
           </div>
@@ -6445,19 +6417,18 @@
          (200709) and נתיבי איילון (200708) — via &lay= in the link and
          layers/visibleLayers in the embedded map. Clicking a km stone
          on the embedded map shows its road and km number in a strip
-         above the map (onGovmapClick below). identifyOnClick stays
-         ON: turning it OFF was tried on 2026-12-22 and the field
-         result was that tapping a stone still worked but dragging
-         and pinch zoom got WORSE than with it on, so it went back
-         to true the same day. GovMap's own identify bubble is
-         closed right after each tap (govmapCloseBubbleSoon) so it
-         cannot block the next drag. The "בדוק אבן במרכז המפה"
+         above the map (onGovmapClick below). identifyOnClick must
+         stay true: with it false the iframe does not process map
+         clicks at all and no CLICK event reaches this page (field
+         report 2026-12-20 — tapping a stone did nothing); GovMap's
+         own identify bubble is closed again right after the tap so
+         the strip stays the one answer. The "בדוק אבן במרכז המפה"
          button below the map runs the same lookup at the extent
-         center as a backup path. The km-stone layers are NOT
-         toggled by zoom (setVisibleLayers exists in the docs, but
-         extent events fire throughout a pinch, so toggling from
-         them would post into the iframe mid-gesture and risks
-         hiding the stones exactly when the user taps). */
+         center as a backup path. Map interaction CSS/JS is the
+         2026-12-22 morning state (no touch-action, no forced
+         iframe sizing, no drag-end click handling): four same-day
+         "fixes" each made drag/pinch feel worse in the field, so
+         they were reverted that evening. */
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
       /* Per the GovMap API docs (api.govmap.gov.il, appendix A and
@@ -6480,8 +6451,8 @@
       var govmapState = { script: "idle", created: false, loaded: false,
                           failed: false, itm: null, onLoaded: null,
                           clickSeq: 0, lastClickKey: "", lastClickAt: 0,
-                          extent: null, panMoved: 0, panAt: 0,
-                          lastDragEndAt: 0, lastCenterAt: 0,
+                          extent: null, containerBound: false,
+                          lastCenterAt: 0,
                           aliases: null, aliasPromise: null,
                           aliasDiag: "" };
       /* Hard ceilings so a tap can never sit on "בודק אבן ק״מ…"
@@ -6738,7 +6709,17 @@
            any choice buttons from the previous tap */
         locEls.stoneChoices.innerHTML = "";
         locEls.stoneChoices.hidden = true;
+        var wasHidden = locEls.stone.hidden;
         locEls.stone.hidden = false;
+        /* the strip sits above the map; if the map was scrolled so
+           its top is off-screen, bring the strip into view so the
+           tap visibly answers */
+        if (wasHidden && locEls.stone.scrollIntoView) {
+          try {
+            locEls.stone.scrollIntoView({ block: "nearest",
+                                          behavior: "smooth" });
+          } catch (e) { locEls.stone.scrollIntoView(); }
+        }
       }
       function hideClickedStone() {
         locEls.stone.hidden = true;
@@ -7721,56 +7702,8 @@
           return best ? best.ref : fallback();
         }).catch(function () { return fallback(); });
       }
-      /* identifyOnClick is ON (OFF made drag/pinch worse in the
-         field, 2026-12-22), so GovMap opens its own identify
-         bubble on a tap. Close it once, ~120ms after the tap —
-         late enough that GovMap has opened it, early enough that
-         it never sits over the map blocking the next drag. One
-         single close per tap, never a repeating timer posting
-         into the iframe mid-gesture. closeBubble is the
-         documented API (api.govmap.gov.il close-bubble). */
-      function govmapCloseBubbleSoon() {
-        setTimeout(function () {
-          try {
-            if (window.govmap &&
-                typeof window.govmap.closeBubble === "function") {
-              window.govmap.closeBubble();
-            }
-          } catch (e) {}
-        }, 120);
-      }
       function onGovmapClick(e) {
-        var now = Date.now();
         var click = govmapClickPoint(e);
-        /* A pan can end with a CLICK at touchend. Running the full
-           stone lookup (parallel getLayerData + road lookup, strip
-           update) for that phantom tap freezes the next drag —
-           the map "sometimes sticks" (2026-12-22). govmapTrackExtent
-           accumulates how far the center moved, as a fraction of
-           the extent width; a real drag moves it well past 3%
-           (~11px on a phone), a stationary tap does not move it
-           at all. A click landing within 400ms of such movement
-           is the drag ending, not a tap: swallow it silently —
-           no lookup, no strip change. The 300ms tail after a
-           swallowed drag-end also absorbs the same phantom click
-           arriving again through the second event channel, after
-           the accumulator was already reset. Programmatic moves
-           (zoomToXY on a fix) can only block a tap inside that
-           same short window, and the accumulator resets on every
-           click either way. */
-        var dragEnd = govmapState.panMoved > 0.03 &&
-                      now - govmapState.panAt < 400;
-        if (dragEnd || now - govmapState.lastDragEndAt < 300) {
-          govmapState.panMoved = 0;
-          if (dragEnd) govmapState.lastDragEndAt = now;
-          if (click) {
-            govmapState.lastClickKey =
-              Math.round(click.x) + "," + Math.round(click.y);
-            govmapState.lastClickAt = now;
-          }
-          return;
-        }
-        govmapState.panMoved = 0;
         if (!click) {
           /* an event arrived but carried no usable point: say so in
              the strip instead of swallowing the tap silently */
@@ -7779,11 +7712,11 @@
           return;
         }
         var key = Math.round(click.x) + "," + Math.round(click.y);
+        var now = Date.now();
         if (key === govmapState.lastClickKey &&
             now - govmapState.lastClickAt < 1000) return;
         govmapState.lastClickKey = key;
         govmapState.lastClickAt = now;
-        govmapCloseBubbleSoon();
         lookupStoneAtPoint(click);
       }
       /* Backup path: the user drags the stone to the center of
@@ -7791,8 +7724,8 @@
          runs the exact same lookup at the current extent center
          (tracked by govmapTrackExtent from onPan/EXTENT_CHANGE),
          falling back to the device ITM point before any extent
-         report arrives. Explicit button, so no drag-end swallow
-         and no tap dedupe — only a short guard against a double
+         report arrives. Explicit button, so no tap dedupe —
+         only a short guard against a double
          tap spawning two lookups. Recording the point as the last
          click also absorbs a phantom CLICK for the same spot. */
       function onGovmapCenterCheck() {
@@ -7812,7 +7745,6 @@
           showClickedStone("המפה עדיין לא מוכנה", "נסו שוב בעוד רגע");
           return;
         }
-        govmapState.panMoved = 0;
         govmapState.lastClickKey =
           Math.round(center.x) + "," + Math.round(center.y);
         govmapState.lastClickAt = now;
@@ -7846,6 +7778,17 @@
             "watchdog: tap lookup exceeded " +
               GOVMAP_CLICK_TIMEOUT_MS + "ms");
         }, GOVMAP_CLICK_TIMEOUT_MS);
+        /* identifyOnClick stays on so clicks are processed; close
+           GovMap's own bubble so only the strip answers */
+        [400, 1500].forEach(function (ms) {
+          setTimeout(function () {
+            try {
+              if (window.govmap && window.govmap.closeBubble) {
+                window.govmap.closeBubble("govmapMap");
+              }
+            } catch (err) {}
+          }, ms);
+        });
         /* stones get up to 6.5 s of the tap's 8 s ceiling, and the
            road lookup runs in parallel with them — starting it only
            after the stones arrived left it a starved budget, OSM
@@ -7956,38 +7899,48 @@
             "error: " + String(err && err.message || err).slice(0, 120));
         });
       }
-      /* Track the visible extent (onPan / EXTENT_CHANGE payloads)
-         to tell a drag from a tap: accumulate how far the center
-         moved, as a fraction of the extent width, and when it last
-         moved. onGovmapClick uses this to swallow the CLICK a pan
-         can emit at touchend instead of running a stone lookup
-         that freezes the next drag. A pause longer than 600ms
-         starts a fresh accumulation, so movement from an earlier,
-         finished pan (or a programmatic zoomToXY) cannot combine
-         with a later small shift. Movement arriving right after a
-         handled tap — a late extent report — is not accumulated,
-         so it cannot block the next genuine tap. The stored extent
-         also gives the center button its check point.
-         (The old container-tap fallback is gone: the iframe covers
-         the whole container, so its pointerdown/click listeners
-         could never fire for a map touch.) */
+      /* Track the visible extent (PAN / EXTENT_CHANGE payloads) so a
+         tap that reaches the map container without a GovMap CLICK
+         event can still be turned into an ITM point; the stored
+         extent also gives the center button its check point. */
       function govmapTrackExtent(e) {
         var ext = e && (e.extent || (e.data && e.data.extent));
-        if (!ext || !isFinite(ext.xmin) || !isFinite(ext.xmax) ||
-            !isFinite(ext.ymin) || !isFinite(ext.ymax) ||
-            ext.xmax <= ext.xmin || ext.ymax <= ext.ymin) return;
-        var prev = govmapState.extent;
-        govmapState.extent = ext;
-        if (!prev) return;
-        var now = Date.now();
-        if (now - govmapState.lastClickAt < 200) return;
-        var dx = (ext.xmin + ext.xmax - prev.xmin - prev.xmax) / 2;
-        var dy = (ext.ymin + ext.ymax - prev.ymin - prev.ymax) / 2;
-        var moved = Math.hypot(dx, dy) / (ext.xmax - ext.xmin);
-        if (!isFinite(moved) || moved <= 0) return;
-        if (now - govmapState.panAt > 600) govmapState.panMoved = 0;
-        govmapState.panMoved += moved;
-        govmapState.panAt = now;
+        if (ext && isFinite(ext.xmin) && isFinite(ext.xmax) &&
+            isFinite(ext.ymin) && isFinite(ext.ymax) &&
+            ext.xmax > ext.xmin && ext.ymax > ext.ymin) {
+          govmapState.extent = ext;
+        }
+      }
+      function govmapContainerFallback() {
+        if (govmapState.containerBound) return;
+        var box = document.getElementById("govmapMap");
+        if (!box) return;
+        govmapState.containerBound = true;
+        box.addEventListener("click", function (ev) {
+          /* taps inside the GovMap iframe never reach this listener;
+             this covers taps on the container itself. If a real
+             CLICK event just handled a tap, don't double-query. */
+          if (Date.now() - govmapState.lastClickAt < 1200) return;
+          var ext = govmapState.extent;
+          var rect = box.getBoundingClientRect();
+          if (!ext || !rect.width || !rect.height) {
+            showClickedStone("בודק אבן ק״מ…", "");
+            setTimeout(function () {
+              if (Date.now() - govmapState.lastClickAt >= 1200) {
+                showClickedStone("לא זוהתה אבן ק״מ מהלחיצה",
+                  "נסו ללחוץ שוב על המפה, ליד הכביש");
+              }
+            }, 1200);
+            return;
+          }
+          var fx = (ev.clientX - rect.left) / rect.width;
+          var fy = (ev.clientY - rect.top) / rect.height;
+          if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+          onGovmapClick({ mapPoint: {
+            x: ext.xmin + fx * (ext.xmax - ext.xmin),
+            y: ext.ymax - fy * (ext.ymax - ext.ymin)
+          } });
+        });
       }
 
       function govmapCreate() {
@@ -8010,13 +7963,10 @@
             setMapMarker: true,
             background: "0",
             showXY: false,
-            /* identifyOnClick ON: turning it OFF (2026-12-22)
-               made dragging and pinch zoom worse in the field,
-               not better, so it is back on. The identify bubble
-               is closed ~120ms after each tap
-               (govmapCloseBubbleSoon) so it cannot block the
-               next interaction; the center button below the map
-               is the backup stone-pick path (see header note) */
+            /* identifyOnClick must stay true or the iframe never
+               processes the tap and no CLICK event is emitted;
+               onGovmapClick closes GovMap's bubble again and shows
+               the stone in our strip above the map */
             identifyOnClick: true,
             onClick: onGovmapClick,
             onPan: govmapTrackExtent,
@@ -8040,8 +7990,8 @@
                  onEvent docs — with the mapDivId, without which the
                  API wrapper filters every event out; onGovmapClick
                  dedupes a tap reported through both channels.
-                 EXTENT_CHANGE feeds govmapTrackExtent, which tells
-                 a drag-end CLICK from a genuine tap. */
+                 EXTENT_CHANGE keeps the visible extent current for
+                 the container-tap fallback and the center button. */
               try {
                 if (window.govmap.onEvent && window.govmap.events) {
                   window.govmap.onEvent(window.govmap.events.CLICK,
@@ -8054,6 +8004,7 @@
                   }
                 }
               } catch (e) {}
+              govmapContainerFallback();
               /* warm the alias cache so the first tap does not wait
                  on getPublicLayers */
               govmapStoneAliases();
