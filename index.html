@@ -1353,7 +1353,6 @@
         background: var(--surface-2);
       }
       @media (max-width: 480px) { .loc-govmap-map { height: 300px; } }
-      .loc-govmap-map iframe { touch-action: none; }
       .loc-govmap-status {
         margin: 10px 2px 0;
         font-size: .95rem;
@@ -6410,10 +6409,7 @@
          2026-12-22 morning state (no forced iframe sizing, no
          drag-end click handling): four same-day "fixes" each made
          drag/pinch feel worse in the field, so they were reverted
-         that evening. Single exception, added 2026-12-22 evening as
-         a pinch A/B test: touch-action:none on the GovMap iframe
-         only (.loc-govmap-map iframe), so Android Chrome delivers
-         the pinch gesture into the iframe instead of page-zooming. */
+         that evening. */
       var GOVMAP_LEVEL = 8;
       var GOVMAP_LAYERS = [173, 200709, 200708];
       /* Per the GovMap API docs (api.govmap.gov.il, appendix A and
