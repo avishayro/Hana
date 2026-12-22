@@ -7841,10 +7841,9 @@
             "error: " + String(err && err.message || err).slice(0, 120));
         });
       }
-      /* Track the visible extent (PAN / EXTENT_CHANGE payloads) so a
-         tap that reaches the map container without a GovMap CLICK
-         event can still be turned into an ITM point; the stored
-         extent is what that fallback converts from. */
+      /* Extent tracker kept for the container-tap fallback and for
+         easy revert, but NOT registered as of 2026-12-22 (see the
+         note in onLoad): no continuous extent-event traffic. */
       function govmapTrackExtent(e) {
         var ext = e && (e.extent || (e.data && e.data.extent));
         if (ext && isFinite(ext.xmin) && isFinite(ext.xmax) &&
@@ -7911,7 +7910,6 @@
                the stone in our strip above the map */
             identifyOnClick: true,
             onClick: onGovmapClick,
-            onPan: govmapTrackExtent,
             isEmbeddedToggle: true,
             bgButton: true,
             layersMode: 4,
@@ -7932,18 +7930,17 @@
                  onEvent docs — with the mapDivId, without which the
                  API wrapper filters every event out; onGovmapClick
                  dedupes a tap reported through both channels.
-                 EXTENT_CHANGE keeps the visible extent current for
-                 the container-tap fallback and the center button. */
+                 Continuous extent-event tracking is intentionally
+                 NOT registered (responsiveness test 2026-12-22):
+                 per-frame extent traffic during drag/pinch may be
+                 flooding the postMessage wrapper. The container-tap
+                 fallback simply lacks a stored extent and shows its
+                 existing graceful message. */
               try {
                 if (window.govmap.onEvent && window.govmap.events) {
                   window.govmap.onEvent(window.govmap.events.CLICK,
                                         "govmapMap")
                     .progress(onGovmapClick);
-                  if (window.govmap.events.EXTENT_CHANGE != null) {
-                    window.govmap.onEvent(
-                      window.govmap.events.EXTENT_CHANGE, "govmapMap")
-                      .progress(govmapTrackExtent);
-                  }
                 }
               } catch (e) {}
               govmapContainerFallback();
