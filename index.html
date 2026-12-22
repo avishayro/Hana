@@ -1353,13 +1353,6 @@
         background: var(--surface-2);
       }
       @media (max-width: 480px) { .loc-govmap-map { height: 300px; } }
-      .loc-govmap-center-btn {
-        width: 100%;
-        margin-top: 10px;
-        font-family: inherit;
-        cursor: pointer;
-      }
-      .loc-govmap-center-btn:active { background: var(--accent-bg); }
       .loc-govmap-status {
         margin: 10px 2px 0;
         font-size: .95rem;
@@ -1368,13 +1361,6 @@
         line-height: 1.45;
       }
       .loc-govmap-status[hidden] { display: none; }
-      .loc-govmap-hint {
-        margin: 8px 2px 0;
-        font-size: .92rem;
-        font-weight: 700;
-        color: var(--ink-2);
-        line-height: 1.45;
-      }
       .loc-stone {
         margin: 0 0 10px;
         padding: 12px 14px;
@@ -1652,8 +1638,6 @@
               <div class="loc-stone-diag" id="locStoneDiag" dir="ltr" hidden></div>
             </div>
             <div class="loc-govmap-map" id="govmapMap" aria-label="מפת GovMap במיקום הנוכחי"></div>
-            <button type="button" class="loc-map-btn loc-govmap-center-btn" id="locGovmapCenterBtn">בדוק אבן במרכז המפה</button>
-            <p class="loc-govmap-hint">גררו את המפה כך שהאבן תהיה במרכז ולחצו ״בדוק אבן במרכז המפה״ — או לחצו ישירות על האבן</p>
           </div>
           <p class="loc-govmap-status" id="govmapStatus" role="status" aria-live="polite" hidden></p>
           <a class="loc-map-btn" id="locGovmapLink" href="https://www.govmap.gov.il/" target="_blank" rel="noopener">
@@ -6380,7 +6364,6 @@
         time: document.getElementById("locTime"),
         mapLink: document.getElementById("locMapLink"),
         govmapWrap: document.getElementById("locGovmapWrap"),
-        govmapCenterBtn: document.getElementById("locGovmapCenterBtn"),
         govmapStatus: document.getElementById("govmapStatus"),
         govmapLink: document.getElementById("locGovmapLink"),
         stone: document.getElementById("locStone"),
@@ -6422,9 +6405,7 @@
          clicks at all and no CLICK event reaches this page (field
          report 2026-12-20 — tapping a stone did nothing); GovMap's
          own identify bubble is closed again right after the tap so
-         the strip stays the one answer. The "בדוק אבן במרכז המפה"
-         button below the map runs the same lookup at the extent
-         center as a backup path. Map interaction CSS/JS is the
+         the strip stays the one answer. Map interaction CSS/JS is the
          2026-12-22 morning state (no touch-action, no forced
          iframe sizing, no drag-end click handling): four same-day
          "fixes" each made drag/pinch feel worse in the field, so
@@ -6452,7 +6433,6 @@
                           failed: false, itm: null, onLoaded: null,
                           clickSeq: 0, lastClickKey: "", lastClickAt: 0,
                           extent: null, containerBound: false,
-                          lastCenterAt: 0,
                           aliases: null, aliasPromise: null,
                           aliasDiag: "" };
       /* Hard ceilings so a tap can never sit on "בודק אבן ק״מ…"
@@ -6645,9 +6625,7 @@
          drops every click on that channel. Whichever channel fires,
          the dedupe below collapses a double report of the same tap
          into one lookup, and every tap updates the strip — checking,
-         found, or not found — so a tap never looks ignored. The
-         center button (onGovmapCenterCheck) feeds the same lookup
-         the extent center, as a backup path. */
+         found, or not found — so a tap never looks ignored. */
       /* Normalize a point from any GovMap payload to ITM. Click and
          extent payloads have arrived in ITM, but other channels use
          EPSG:3857 or lon/lat, and x/y occasionally arrive swapped —
@@ -7719,45 +7697,9 @@
         govmapState.lastClickAt = now;
         lookupStoneAtPoint(click);
       }
-      /* Backup path: the user drags the stone to the center of
-         the map by eye and taps "בדוק אבן במרכז המפה", which
-         runs the exact same lookup at the current extent center
-         (tracked by govmapTrackExtent from onPan/EXTENT_CHANGE),
-         falling back to the device ITM point before any extent
-         report arrives. Explicit button, so no tap dedupe —
-         only a short guard against a double
-         tap spawning two lookups. Recording the point as the last
-         click also absorbs a phantom CLICK for the same spot. */
-      function onGovmapCenterCheck() {
-        var now = Date.now();
-        if (now - govmapState.lastCenterAt < 800) return;
-        govmapState.lastCenterAt = now;
-        var center = null;
-        var ext = govmapState.extent;
-        if (ext && isFinite(ext.xmin) && isFinite(ext.xmax) &&
-            isFinite(ext.ymin) && isFinite(ext.ymax) &&
-            ext.xmax > ext.xmin && ext.ymax > ext.ymin) {
-          center = govmapNormalizePoint((ext.xmin + ext.xmax) / 2,
-                                        (ext.ymin + ext.ymax) / 2);
-        }
-        if (!center) center = govmapState.itm;
-        if (!center) {
-          showClickedStone("המפה עדיין לא מוכנה", "נסו שוב בעוד רגע");
-          return;
-        }
-        govmapState.lastClickKey =
-          Math.round(center.x) + "," + Math.round(center.y);
-        govmapState.lastClickAt = now;
-        lookupStoneAtPoint({ x: center.x, y: center.y });
-      }
-      if (locEls.govmapCenterBtn) {
-        locEls.govmapCenterBtn.addEventListener("click",
-                                                onGovmapCenterCheck);
-      }
-      /* The one stone lookup, shared by a direct tap on the map
-         (onGovmapClick) and the center button
-         (onGovmapCenterCheck): same getLayerData stone search,
-         road lookup, timeouts and choice buttons either way. */
+      /* The one stone lookup for a direct tap on the map
+         (onGovmapClick): getLayerData stone search, road lookup,
+         timeouts and choice buttons. */
       function lookupStoneAtPoint(click) {
         var seq = ++govmapState.clickSeq;
         if (!window.govmap ||
@@ -7902,7 +7844,7 @@
       /* Track the visible extent (PAN / EXTENT_CHANGE payloads) so a
          tap that reaches the map container without a GovMap CLICK
          event can still be turned into an ITM point; the stored
-         extent also gives the center button its check point. */
+         extent is what that fallback converts from. */
       function govmapTrackExtent(e) {
         var ext = e && (e.extent || (e.data && e.data.extent));
         if (ext && isFinite(ext.xmin) && isFinite(ext.xmax) &&
