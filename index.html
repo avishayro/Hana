@@ -6433,6 +6433,7 @@
                           failed: false, itm: null, onLoaded: null,
                           clickSeq: 0, lastClickKey: "", lastClickAt: 0,
                           extent: null, containerBound: false,
+                          tapMarker: null,
                           aliases: null, aliasPromise: null,
                           aliasDiag: "" };
       /* Hard ceilings so a tap can never sit on "בודק אבן ק״מ…"
@@ -6600,7 +6601,30 @@
       var GOVMAP_FAIL_MSG =
         "מפת GovMap המוטמעת לא נטענה — אפשר לפתוח אותה בכפתור שלמטה.";
 
-      function govmapApply(itm) {
+      /* The tap marker (field report 2026-12-23: "הוא לא משאיר
+         נקודה על המפה במיקום הלחיצה האחרונה"): GovMap's identify
+         bubble owns the map marker while it is open, and closing
+         the bubble (closeBubble at 400/1500 ms) removes the marker
+         set at tap time; a later non-explicit govmapApply (map
+         load) also moved it back to the device. The last tap now
+         owns the marker until the next tap or an explicit location
+         refresh (updateGovmap from locate()): it is re-applied
+         after every bubble close and after the result renders, and
+         govmapApply without `explicit` re-applies it instead of
+         recentering on the device. Drag/zoom fire no handler here
+         (no continuous extent-event stream), so nothing else moves it. */
+      function applyTapMarker() {
+        var m = govmapState.tapMarker;
+        if (!m || !window.govmap || !window.govmap.setMapMarker) return;
+        try { window.govmap.setMapMarker({ x: m.x, y: m.y }); }
+        catch (e) {}
+      }
+      function govmapApply(itm, explicit) {
+        if (govmapState.tapMarker && !explicit) {
+          applyTapMarker();
+          return;
+        }
+        if (explicit) govmapState.tapMarker = null;
         try {
           window.govmap.zoomToXY({ x: itm.x, y: itm.y,
                                    level: GOVMAP_LEVEL, marker: true });
@@ -6796,10 +6820,14 @@
          keeps the previous nearest-stone display. */
       function stoneDirKey(dir) {
         var d = String(dir || "").trim().toUpperCase();
-        if (d === "NB" || d === "N" || d === "צפונה") return "NB";
-        if (d === "SB" || d === "S" || d === "דרומה") return "SB";
-        if (d === "EB" || d === "E" || d === "מזרחה") return "EB";
-        if (d === "WB" || d === "W" || d === "מערבה") return "WB";
+        if (d === "NB" || d === "N" || d === "NORTH" ||
+            d === "צפונה" || d === "צפון") return "NB";
+        if (d === "SB" || d === "S" || d === "SOUTH" ||
+            d === "דרומה" || d === "דרום") return "SB";
+        if (d === "EB" || d === "E" || d === "EAST" ||
+            d === "מזרחה" || d === "מזרח") return "EB";
+        if (d === "WB" || d === "W" || d === "WEST" ||
+            d === "מערבה" || d === "מערב") return "WB";
         return d;
       }
       function interpKmCandidates(stones, click) {
@@ -6815,12 +6843,23 @@
         var usable = stones.filter(function (st) {
           return isFinite(st.km);
         });
+        /* a copy kept by dedupe may carry pt without a measured
+           dist (or the reverse): derive dist from pt+click so the
+           distance branch below is always available as a fallback
+           (2026-12-23, roads 6/20: the pt branch alone discarded
+           the pair and the strip fell back to distance-from-stone) */
+        usable.forEach(function (st) {
+          if (!isFinite(st.dist) && st.pt) {
+            var ddx = st.pt.x - click.x, ddy = st.pt.y - click.y;
+            st.dist = Math.sqrt(ddx * ddx + ddy * ddy);
+          }
+        });
         for (var i = 0; i < usable.length; i++) {
           for (var j = 0; j < usable.length; j++) {
             if (i === j) continue;
             var a = usable[i], b = usable[j];
             var gap = b.km - a.km;
-            if (!(gap > 0.2 && gap <= 2)) continue;
+            if (!(gap >= 0.1 && gap <= 2)) continue;
             if (a.road && b.road && a.road !== b.road) continue;
             var da = stoneDirKey(a.dir), db = stoneDirKey(b.dir);
             if (da && db && da !== db) continue;
@@ -6829,29 +6868,47 @@
               var dx = b.pt.x - a.pt.x, dy = b.pt.y - a.pt.y;
               var len2 = dx * dx + dy * dy;
               var len = Math.sqrt(len2);
-              if (!(len > gap * 350 && len < gap * 2000)) continue;
-              var t = ((click.x - a.pt.x) * dx +
-                       (click.y - a.pt.y) * dy) / len2;
-              if (t < -0.1 || t > 1.1) continue;
-              frac = Math.max(0, Math.min(1, t));
-              var px = a.pt.x + frac * dx - click.x;
-              var py = a.pt.y + frac * dy - click.y;
-              perp = Math.sqrt(px * px + py * py);
-            } else if (isFinite(a.dist) && isFinite(b.dist)) {
+              if (len > gap * 250 && len < gap * 2500) {
+                var t = ((click.x - a.pt.x) * dx +
+                         (click.y - a.pt.y) * dy) / len2;
+                if (t >= -0.1 && t <= 1.1) {
+                  var f0 = Math.max(0, Math.min(1, t));
+                  var px = a.pt.x + f0 * dx - click.x;
+                  var py = a.pt.y + f0 * dy - click.y;
+                  var perp0 = Math.sqrt(px * px + py * py);
+                  if (perp0 <= 350) { frac = f0; perp = perp0; }
+                }
+              }
+              /* pt present but unusable (duplicate/garbage centroid,
+                 stone line far from the tap on a wide divided road
+                 — 200708/200709): fall through to the distance
+                 branch instead of discarding the pair outright */
+            }
+            if (frac == null &&
+                isFinite(a.dist) && isFinite(b.dist)) {
               var sum = a.dist + b.dist;
-              if (sum > gap * 1000 * 1.4 + 150) continue;
-              frac = a.dist / sum;
               var base = gap * 1000;
-              var along = (a.dist * a.dist - b.dist * b.dist +
+              if (sum <= 0 || sum > base * 1.4 + 150) continue;
+              /* entity distance from GovMap may be in EPSG:3857
+                 projected units, ~18% longer than ground meters at
+                 this latitude (see parseEntitiesByPoint): mid-stretch
+                 that alone inflated the computed perpendicular past
+                 the old 250 m gate, so roads 6/20 never interpolated
+                 and showed distance-from-stone. The fraction is
+                 scale-invariant; rescale only for the perp check. */
+              var scale = sum > base * 1.05 ? 0.85 : 1;
+              var da2 = a.dist * scale, db2 = b.dist * scale;
+              frac = a.dist / sum;
+              var along = (da2 * da2 - db2 * db2 +
                            base * base) / (2 * base);
-              perp = Math.sqrt(Math.max(0,
-                a.dist * a.dist - along * along));
-            } else continue;
-            /* tap on/near the road line; divided carriageways and
-               curves put the stone line farther from the tap than
-               the old 120 m gate allowed (field: interpolation
-               "not always works", 2026-12-23) */
-            if (perp > 250) continue;
+              perp = Math.sqrt(Math.max(0, da2 * da2 - along * along));
+            }
+            if (frac == null) continue;
+            /* tap on/near the road line; divided carriageways
+               (roads 6/20: wide median, stones on the far shoulder)
+               and curves put the stone line farther from the tap
+               than the old 250 m gate allowed */
+            if (perp > 350) continue;
             var km = Math.round((a.km + frac * gap) * 10) / 10;
             km = Math.max(a.km, Math.min(b.km, km));
             out.push({ road: a.road || b.road,
@@ -6860,27 +6917,26 @@
                        dist: perp });
           }
         }
-        /* collapse duplicates of one stretch (several layers /
-           direction-less twins), keeping the directed copy with
-           the smallest perpendicular distance */
+        /* Collapse duplicates of one stretch (several layers, and
+           the two carriageways' NB/SB pairs): user rule 2026-12-23
+           — two stones/candidates with the same number, show only
+           one, the nearer/same-side; no direction choice buttons.
+           Key is road+from+to with no direction, then road+km. */
         var byKey = {};
         out.forEach(function (c) {
-          var k = (c.road || "") + "|" + c.fromKm + "|" + c.toKm +
-                  "|" + stoneDirKey(c.dir);
+          var k = (c.road || "") + "|" + c.fromKm + "|" + c.toKm;
           var prev = byKey[k];
           if (!prev || c.dist < prev.dist) byKey[k] = c;
         });
         out = Object.keys(byKey).map(function (k) { return byKey[k]; });
-        out = out.filter(function (c) {
-          if (stoneDirKey(c.dir)) return true;
-          return !out.some(function (o) {
-            return o !== c && o.road === c.road &&
-              stoneDirKey(o.dir) &&
-              Math.abs(o.km - c.km) <= 0.1 &&
-              o.fromKm === c.fromKm && o.toKm === c.toKm;
-          });
-        });
         out.sort(function (x, y) { return x.dist - y.dist; });
+        var seenKm = {};
+        out = out.filter(function (c) {
+          var k = (c.road || "") + "|" + c.km.toFixed(1);
+          if (seenKm[k]) return false;
+          seenKm[k] = true;
+          return true;
+        });
         out.forEach(function (c) {
           var dir = stoneDirText(c.dir);
           c.choiceLabel = (c.road ? "כביש " + c.road + " · " : "") +
@@ -7702,10 +7758,40 @@
                                   "]"));
           jobs.push(identifyAllQuery());
           return Promise.all(jobs).then(flatten).then(function (all) {
-            if (all.length >= 2 || remaining() <= 0) return all;
-            /* Stage 2: widen to 3 km — also when a single stone
-               arrived, since interpolation needs the bracketing
-               partner, not only when the answer was empty. */
+            /* Stage 2 decision on UNIQUE stones, not the raw count:
+               the same stone answers several parallel queries, so
+               all.length >= 2 was true even when only one unique
+               stone (one carriageway, roads 6/20) had arrived and
+               its bracketing partner was never fetched — the tap
+               then fell back to distance-from-stone (2026-12-23).
+               Widen unless a same/compatible-direction pair with a
+               plausible km gap is already in hand. */
+            var uniq = {}, pair = false;
+            all.forEach(function (st) {
+              uniq[(st.road || "") + "|" + st.km + "|" +
+                   stoneDirKey(st.dir)] = st;
+            });
+            var ulist = Object.keys(uniq).map(function (k) {
+              return uniq[k];
+            });
+            for (var ui = 0; ui < ulist.length && !pair; ui++) {
+              for (var uj = 0; uj < ulist.length; uj++) {
+                if (ui === uj) continue;
+                var ua = ulist[ui], ub = ulist[uj];
+                var ugap = ub.km - ua.km;
+                if (!(ugap >= 0.1 && ugap <= 2)) continue;
+                if (ua.road && ub.road && ua.road !== ub.road) continue;
+                var uda = stoneDirKey(ua.dir), udb = stoneDirKey(ub.dir);
+                if (uda && udb && uda !== udb) continue;
+                pair = true; break;
+              }
+            }
+            if ((pair && ulist.length >= 2) || remaining() <= 0) {
+              return all;
+            }
+            /* Stage 2: widen to 3 km — also when a single unique
+               stone arrived, since interpolation needs the
+               bracketing partner, not only when empty. */
             var jobs2 = [];
             variants.forEach(function (v) {
               jobs2.push(layerQuery(v.forms[0], 3000, v.layer.name));
@@ -7838,14 +7924,13 @@
           return;
         }
         showClickedStone("בודק אבן ק״מ…", "");
-        /* mark the tapped point on the map itself (field request
-           2026-12-23): move GovMap's marker to the tap; the next
-           location fix moves it back to the device (govmapApply) */
-        try {
-          if (window.govmap.setMapMarker) {
-            window.govmap.setMapMarker({ x: click.x, y: click.y });
-          }
-        } catch (err) {}
+        /* Mark the tapped point and keep it there (field reports
+           2026-12-23): tapMarker owns the marker until the next tap
+           or an explicit location refresh; re-applied after each
+           bubble close below and after the result renders, since
+           GovMap's identify bubble/closeBubble removes it. */
+        govmapState.tapMarker = { x: click.x, y: click.y };
+        applyTapMarker();
         /* last-resort watchdog: whatever hangs above, the strip
            leaves "בודק אבן ק״מ…" within the 8 s ceiling and says
            so, with the diagnostic, instead of sitting there */
@@ -7867,6 +7952,13 @@
                 window.govmap.closeBubble("govmapMap");
               }
             } catch (err) {}
+            /* closeBubble takes the marker with it: put the tap
+               marker back (only if this tap is still the last one) */
+            if (govmapState.tapMarker &&
+                govmapState.tapMarker.x === click.x &&
+                govmapState.tapMarker.y === click.y) {
+              applyTapMarker();
+            }
           }, ms);
         });
         /* stones get up to 6.5 s of the tap's 8 s ceiling, and the
@@ -7884,6 +7976,7 @@
           return (needsRoad ? roadPromise : Promise.resolve(null))
             .then(function (clickRoad) {
           if (seq !== govmapState.clickSeq) return;
+          applyTapMarker();
           if (clickRoad) {
             stones.forEach(function (st) {
               if (!st.road) st.road = clickRoad;
@@ -7909,23 +8002,35 @@
              by direction (NB/SB), and both must be offered. */
           var byKey = {};
           stones.forEach(function (st) {
-            var k = (st.road || "") + "|" + stoneKmText(st.km) +
-              "|" + (st.dir || "");
+            /* exact km (stoneKmText rounding collapsed distinct
+               fractional stones, e.g. 42.96/43.04 -> "43") and
+               normalized direction ("NB" vs "צפונה" kept twins) */
+            var k = (st.road || "") + "|" + Number(st.km).toFixed(3) +
+              "|" + stoneDirKey(st.dir);
             var prev = byKey[k];
-            if (!prev || st.dist < prev.dist) {
-              /* keep the most precise copy, but never lose a road
-                 number or layer another copy of the stone carried */
-              if (prev) {
-                st.road = st.road || prev.road;
-                st.layer = st.layer || prev.layer;
-                st.pt = st.pt || prev.pt;
-              }
-              byKey[k] = st;
-            } else {
-              prev.road = prev.road || st.road;
-              prev.layer = prev.layer || st.layer;
-              prev.pt = prev.pt || st.pt;
+            if (!prev) { byKey[k] = st; return; }
+            /* merge copies: never lose road/layer/pt/dir another
+               copy carried, keep the smallest finite distance, and
+               prefer a copy that has a point (interpolation) */
+            var keep = (st.pt && !prev.pt) ||
+              (isFinite(st.dist) && !isFinite(prev.dist)) ||
+              (isFinite(st.dist) && isFinite(prev.dist) &&
+               st.dist < prev.dist && (!prev.pt || st.pt))
+              ? st : prev;
+            var other = keep === st ? prev : st;
+            keep.road = keep.road || other.road;
+            keep.layer = keep.layer || other.layer;
+            keep.pt = keep.pt || other.pt;
+            keep.dir = keep.dir || other.dir;
+            if (isFinite(other.dist) &&
+                (!isFinite(keep.dist) || other.dist < keep.dist)) {
+              keep.dist = other.dist;
             }
+            if (!isFinite(keep.dist) && keep.pt) {
+              var mdx = keep.pt.x - click.x, mdy = keep.pt.y - click.y;
+              keep.dist = Math.sqrt(mdx * mdx + mdy * mdy);
+            }
+            byKey[k] = keep;
           });
           var sorted = Object.keys(byKey).map(function (k) {
             return byKey[k];
@@ -7986,6 +8091,18 @@
           } else {
             near = sorted.slice();
           }
+          /* User rule 2026-12-23: two stones with the same number
+             (opposite carriageways/directions) — choose and show
+             only one, the nearer/same-side. Collapse near by
+             road+km keeping the nearest (sorted order); choice
+             buttons remain only for genuinely different road/km. */
+          var seenStone = {};
+          near = near.filter(function (st) {
+            var k = (st.road || "") + "|" + Number(st.km).toFixed(1);
+            if (seenStone[k]) return false;
+            seenStone[k] = true;
+            return true;
+          });
           if (near.length > 1) {
             showClickedStoneChoices(near.slice(0, 4), "");
             return;
@@ -8191,7 +8308,9 @@
         var itm;
         try { itm = wgs84ToItm(lat, lon); } catch (e) { return; }
         govmapState.itm = itm;
-        /* a fresh fix supersedes a stone picked by hand earlier */
+        /* an explicit location refresh supersedes the tap marker
+           and a stone picked by hand earlier */
+        govmapState.tapMarker = null;
         hideClickedStone();
         locEls.govmapLink.href = "https://www.govmap.gov.il/?z=" +
           GOVMAP_LEVEL + "&c=" + Math.round(itm.x) + "," +
@@ -8201,7 +8320,7 @@
           locEls.govmapWrap.hidden = false;
           locEls.govmapLink.hidden = true;
           locEls.govmapStatus.hidden = true;
-          govmapApply(itm);
+          govmapApply(itm, true);
         } else if (govmapState.created) {
           if (govmapState.failed) govmapFallback(GOVMAP_FAIL_MSG);
           else govmapLoading();
