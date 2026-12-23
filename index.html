@@ -6871,7 +6871,21 @@
             if (i === j) continue;
             var a = usable[i], b = usable[j];
             var gap = b.km - a.km;
-            if (!(gap >= 0.1 && gap <= 2)) continue;
+            /* Sparse urban stretch (road 40, Petah Tikva,
+               2026-12-23): stones 289 and 294 stand ~4.7 km
+               apart with no 290-293 stones between them, so the
+               old gap<=2 rule rejected the only bracketing pair
+               on the tapped road and the strip fell back to a
+               far nearest-stone note (כביש 483). A wider gap is
+               allowed only when BOTH stones carry the tapped
+               road's own number; the projection checks below
+               (tap between them, near their line, line length
+               plausible for the gap) still guard the result. */
+            var wideGap = gap > 2 && clickRoad &&
+              String(a.road || "") === clickRoad &&
+              String(b.road || "") === clickRoad;
+            if (!(gap >= 0.1 && (gap <= 2 || (wideGap && gap <= 6))))
+              continue;
             if (a.road && b.road && a.road !== b.road &&
                 !(clickRoad &&
                   (String(a.road) === clickRoad ||
@@ -6899,7 +6913,7 @@
                  — 200708/200709): fall through to the distance
                  branch instead of discarding the pair outright */
             }
-            if (frac == null &&
+            if (frac == null && !wideGap &&
                 isFinite(a.dist) && isFinite(b.dist)) {
               var sum = a.dist + b.dist;
               var base = gap * 1000;
@@ -7878,15 +7892,19 @@
                 if (ui === uj) continue;
                 var ua = ulist[ui], ub = ulist[uj];
                 var ugap = ub.km - ua.km;
-                if (!(ugap >= 0.1 && ugap <= 2)) continue;
+                if (!(ugap >= 0.1 && ugap <= 6)) continue;
                 if (ua.road && ub.road && ua.road !== ub.road) continue;
+                if (ugap > 2 && !(ua.road && ua.road === ub.road))
+                  continue;
                 var uda = stoneDirKey(ua.dir), udb = stoneDirKey(ub.dir);
                 if (uda && udb && uda !== udb) continue;
                 /* both stones must actually bracket this tap: a
                    far pair (nearest stone ~1.4 km away, road 40
                    2026-12-23) must not suppress the widening that
                    could find the real bracketing stones */
-                if (!(ua.dist <= 1600 && ub.dist <= 1600)) continue;
+                var pairReach = ugap > 2 ? 4000 : 1600;
+                if (!(ua.dist <= pairReach && ub.dist <= pairReach))
+                  continue;
                 pair = true; break;
               }
             }
@@ -9601,6 +9619,58 @@
             copyLink();
           }
         });
+      })();
+    </script>
+      <script>
+      /* Anonymous usage counter (Abacus, namespace
+         hana-avishay-7f3k9x): "users" once per device ever,
+         "views" once per device per day. Silent, not displayed.
+         This script is injected into the published GitHub file
+         only (not the Muse-shared space, where an external
+         counter blocks sharing updates) — every publish must
+         verify it is present before pushing (grep
+         "7f3k9x/users" and "7f3k9x/views" in the final file);
+         it was lost in a publish on 2026-12-23 and the usage
+         report showed 0 active despite search/location hits.
+         A device that already carries any hana:* localStorage
+         key (disclaimer accepted, favorites, opens...) is an
+         existing user from before the counter was restored and
+         is not counted as a new user again. */
+      (function () {
+        try {
+          var today = new Date();
+          var day = today.getFullYear() + "-" +
+            ("0" + (today.getMonth() + 1)).slice(-2) + "-" +
+            ("0" + today.getDate()).slice(-2);
+          var hit = function (url) {
+            try {
+              fetch(url,
+                    { mode: "no-cors", keepalive: true })
+                .catch(function () {});
+            } catch (e) { /* counter is best-effort */ }
+          };
+          var existing = false;
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (k && k.indexOf("hana:") === 0 &&
+                k !== "hana:counted-view-date") {
+              existing = true;
+              break;
+            }
+          }
+          if (!localStorage.getItem("hana:counted-user")) {
+            if (!existing) {
+              hit("https://abacus.jasoncameron.dev/hit/" +
+                  "hana-avishay-7f3k9x/users");
+            }
+            localStorage.setItem("hana:counted-user", "1");
+          }
+          if (localStorage.getItem("hana:counted-view-date") !== day) {
+            hit("https://abacus.jasoncameron.dev/hit/" +
+                "hana-avishay-7f3k9x/views");
+            localStorage.setItem("hana:counted-view-date", day);
+          }
+        } catch (e) { /* storage unavailable: skip counting */ }
       })();
     </script>
   </body>
