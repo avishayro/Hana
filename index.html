@@ -6813,9 +6813,8 @@
          the two bracketing stones of the same road+direction and
          show the km with one decimal — hundreds of meters, e.g.
          "כביש 444 · ק״מ 19.8", with a "בין אבן 19 לאבן 20" note.
-         Straight-line projection, so on a curve the figure is an
-         estimate and can be off by roughly 100 m; the note says
-         ק״מ משוער. A tap on/very near a stone, a tap far from the
+         Straight-line projection, so on a curve the figure can be
+         off by roughly 100 m. A tap on/very near a stone, a tap far from the
          road line, or a lone stone with no bracketing partner
          keeps the previous nearest-stone display. */
       function stoneDirKey(dir) {
@@ -6917,34 +6916,49 @@
                        dist: perp });
           }
         }
+        /* Rank candidates (user rule 2026-12-23, screenshot road
+           444: 17.7 between stones 17–19 shown above 17.6 between
+           17–18): an adjacent bracketing pair (km gap ~1, e.g.
+           17–18) always outranks a non-adjacent pair (gap 2, e.g.
+           17–19) on the same road, however near its line passes to
+           the tap; then the nearer road line (perpendicular
+           distance of the tap's projection), then the lower km. */
+        function interpRank(x, y) {
+          var adjX = (x.toKm - x.fromKm <= 1.25) ? 0 : 1;
+          var adjY = (y.toKm - y.fromKm <= 1.25) ? 0 : 1;
+          if (adjX !== adjY) return adjX - adjY;
+          if (x.dist !== y.dist) return x.dist - y.dist;
+          if (x.fromKm !== y.fromKm) return x.fromKm - y.fromKm;
+          return x.km - y.km;
+        }
         /* Collapse duplicates of one stretch (several layers, and
-           the two carriageways' NB/SB pairs): user rule 2026-12-23
-           — two stones/candidates with the same number, show only
-           one, the nearer/same-side; no direction choice buttons.
-           Key is road+from+to with no direction, then road+km. */
+           the two carriageways' NB/SB pairs): two stones/candidates
+           with the same number, show only one, the nearer/same-side;
+           no direction choice buttons. Key is road+from+to with no
+           direction. Then collapse each road to its single best
+           candidate — never two options on the same road. */
         var byKey = {};
         out.forEach(function (c) {
           var k = (c.road || "") + "|" + c.fromKm + "|" + c.toKm;
           var prev = byKey[k];
-          if (!prev || c.dist < prev.dist) byKey[k] = c;
+          if (!prev || interpRank(c, prev) < 0) byKey[k] = c;
         });
-        out = Object.keys(byKey).map(function (k) { return byKey[k]; });
-        out.sort(function (x, y) { return x.dist - y.dist; });
-        var seenKm = {};
-        out = out.filter(function (c) {
-          var k = (c.road || "") + "|" + c.km.toFixed(1);
-          if (seenKm[k]) return false;
-          seenKm[k] = true;
-          return true;
+        var byRoad = {};
+        Object.keys(byKey).forEach(function (k) {
+          var c = byKey[k];
+          var rk = c.road || "";
+          var prev = byRoad[rk];
+          if (!prev || interpRank(c, prev) < 0) byRoad[rk] = c;
         });
+        out = Object.keys(byRoad).map(function (k) { return byRoad[k]; });
+        out.sort(interpRank);
         out.forEach(function (c) {
           var dir = stoneDirText(c.dir);
           c.choiceLabel = (c.road ? "כביש " + c.road + " · " : "") +
             "ק״מ " + c.km.toFixed(1) + (dir ? " · " + dir : "");
           c.choiceNote = "בין אבן " + stoneKmText(c.fromKm) +
-            " לאבן " + stoneKmText(c.toKm) + " · ק״מ משוער";
-          c.choiceSub = "בין אבן " + stoneKmText(c.fromKm) +
             " לאבן " + stoneKmText(c.toKm);
+          c.choiceSub = c.choiceNote;
         });
         return out;
       }
@@ -8065,21 +8079,15 @@
              "נבחרה ידנית" threshold) keeps the stone display —
              there the stone's own km is the exact answer, and on
              a divided road both carriageways' stones are offered
-             as before. Several interpolated candidates (two
-             directions, or two roads at a junction) become choice
-             buttons, nearest road line first and marked. */
+             as before. Interpolation shows ONE result only — the
+             best-ranked candidate (adjacent bracketing pair first,
+             then nearest road line, then lower km) — never two
+             options on the same road and no choice buttons. */
           if (!(isFinite(best.dist) && best.dist <= 75)) {
             var interp = interpKmCandidates(sorted, click);
-            if (interp.length === 1) {
+            if (interp.length >= 1) {
               showClickedStone(interp[0].choiceLabel,
                                interp[0].choiceNote, "");
-              return;
-            }
-            if (interp.length > 1) {
-              showClickedStoneChoices(interp.slice(0, 4), "",
-                "נמצאו " + Math.min(interp.length, 4) +
-                  " אפשרויות ק״מ ליד הלחיצה",
-                "המובלטת היא הקרובה ביותר ללחיצה — לחצו על הכיוון/הכביש המתאים");
               return;
             }
           }
