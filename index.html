@@ -6803,83 +6803,88 @@
         return d;
       }
       function interpKmCandidates(stones, click) {
-        var groups = {};
-        stones.forEach(function (st) {
-          if (!st.road || !isFinite(st.km)) return;
-          var k = st.road + "|" + stoneDirKey(st.dir);
-          (groups[k] = groups[k] || []).push(st);
-        });
+        /* Pair-based (2026-12-23 reliability): the same stretch
+           answers from several layers, some stones carrying a
+           direction (נתיבי איילון NB/SB) and some not
+           (milestones) — grouping strictly by road|direction
+           split bracketing pairs across groups and the tap fell
+           back to nearest-stone. Now any two stones form a pair
+           when roads match (or one road is still unknown) and
+           directions are compatible (equal, or one missing). */
         var out = [];
-        Object.keys(groups).forEach(function (k) {
-          var list = groups[k].slice().sort(function (a, b) {
-            return a.km - b.km;
-          });
-          var best = null;
-          for (var i = 0; i + 1 < list.length; i++) {
-            var a = list[i], b = list[i + 1];
+        var usable = stones.filter(function (st) {
+          return isFinite(st.km);
+        });
+        for (var i = 0; i < usable.length; i++) {
+          for (var j = 0; j < usable.length; j++) {
+            if (i === j) continue;
+            var a = usable[i], b = usable[j];
             var gap = b.km - a.km;
             if (!(gap > 0.2 && gap <= 2)) continue;
+            if (a.road && b.road && a.road !== b.road) continue;
+            var da = stoneDirKey(a.dir), db = stoneDirKey(b.dir);
+            if (da && db && da !== db) continue;
             var frac = null, perp = Infinity;
             if (a.pt && b.pt) {
               var dx = b.pt.x - a.pt.x, dy = b.pt.y - a.pt.y;
               var len2 = dx * dx + dy * dy;
               var len = Math.sqrt(len2);
-              /* the stones' ground distance must roughly match
-                 their km gap, else this pair is not one road
-                 stretch (wrong road attribution, duplicate layer) */
-              if (!(len > gap * 450 && len < gap * 1700)) continue;
+              if (!(len > gap * 350 && len < gap * 2000)) continue;
               var t = ((click.x - a.pt.x) * dx +
                        (click.y - a.pt.y) * dy) / len2;
-              if (t < -0.05 || t > 1.05) continue;
+              if (t < -0.1 || t > 1.1) continue;
               frac = Math.max(0, Math.min(1, t));
               var px = a.pt.x + frac * dx - click.x;
               var py = a.pt.y + frac * dy - click.y;
               perp = Math.sqrt(px * px + py * py);
             } else if (isFinite(a.dist) && isFinite(b.dist)) {
-              /* no stone coordinates in the response: fraction
-                 from the two distances, only when they add up to
-                 about the km gap — i.e. the tap really lies
-                 between the stones, not off to the side */
               var sum = a.dist + b.dist;
-              if (sum > gap * 1000 * 1.25 + 100) continue;
+              if (sum > gap * 1000 * 1.4 + 150) continue;
               frac = a.dist / sum;
-              /* perpendicular offset estimated from the triangle
-                 (tap, stone A, stone B) with base = the km gap */
               var base = gap * 1000;
               var along = (a.dist * a.dist - b.dist * b.dist +
                            base * base) / (2 * base);
               perp = Math.sqrt(Math.max(0,
                 a.dist * a.dist - along * along));
             } else continue;
-            /* tap must stand on/near the road line itself; farther
-               away the nearest-stone display answers instead */
-            if (perp > 120) continue;
+            /* tap on/near the road line; divided carriageways and
+               curves put the stone line farther from the tap than
+               the old 120 m gate allowed (field: interpolation
+               "not always works", 2026-12-23) */
+            if (perp > 250) continue;
             var km = Math.round((a.km + frac * gap) * 10) / 10;
             km = Math.max(a.km, Math.min(b.km, km));
-            var cand = { road: a.road, dir: a.dir || b.dir,
-                         km: km, fromKm: a.km, toKm: b.km,
-                         dist: perp };
-            if (!best || cand.dist < best.dist) best = cand;
+            out.push({ road: a.road || b.road,
+                       dir: da ? a.dir : b.dir,
+                       km: km, fromKm: a.km, toKm: b.km,
+                       dist: perp });
           }
-          if (best) out.push(best);
+        }
+        /* collapse duplicates of one stretch (several layers /
+           direction-less twins), keeping the directed copy with
+           the smallest perpendicular distance */
+        var byKey = {};
+        out.forEach(function (c) {
+          var k = (c.road || "") + "|" + c.fromKm + "|" + c.toKm +
+                  "|" + stoneDirKey(c.dir);
+          var prev = byKey[k];
+          if (!prev || c.dist < prev.dist) byKey[k] = c;
         });
-        /* the same stretch can answer twice — once with a
-           direction (נתיבי איילון) and once without (milestones);
-           keep the directed copy, drop its direction-less twin */
+        out = Object.keys(byKey).map(function (k) { return byKey[k]; });
         out = out.filter(function (c) {
           if (stoneDirKey(c.dir)) return true;
           return !out.some(function (o) {
             return o !== c && o.road === c.road &&
               stoneDirKey(o.dir) &&
-              Math.abs(o.km - c.km) <= 0.05 &&
+              Math.abs(o.km - c.km) <= 0.1 &&
               o.fromKm === c.fromKm && o.toKm === c.toKm;
           });
         });
         out.sort(function (x, y) { return x.dist - y.dist; });
         out.forEach(function (c) {
           var dir = stoneDirText(c.dir);
-          c.choiceLabel = "כביש " + c.road + " · ק״מ " +
-            c.km.toFixed(1) + (dir ? " · " + dir : "");
+          c.choiceLabel = (c.road ? "כביש " + c.road + " · " : "") +
+            "ק״מ " + c.km.toFixed(1) + (dir ? " · " + dir : "");
           c.choiceNote = "בין אבן " + stoneKmText(c.fromKm) +
             " לאבן " + stoneKmText(c.toKm) + " · ק״מ משוער";
           c.choiceSub = "בין אבן " + stoneKmText(c.fromKm) +
@@ -7684,7 +7689,11 @@
              identify channels at the tap point. */
           var jobs = [];
           variants.forEach(function (v) {
-            v.forms.forEach(function (form) {
+            /* alias + documented layer_<id> only: querying every
+               identifier form (12+ parallel calls) loaded the
+               tap and partial timeouts lost bracketing stones
+               (2026-12-23) */
+            v.forms.slice(0, 2).forEach(function (form) {
               jobs.push(layerQuery(form, 1500, v.layer.name));
             });
           });
@@ -7693,15 +7702,18 @@
                                   "]"));
           jobs.push(identifyAllQuery());
           return Promise.all(jobs).then(flatten).then(function (all) {
-            if (all.length || remaining() <= 0) return all;
-            /* Stage 2: widen to 3 km on the documented forms. */
+            if (all.length >= 2 || remaining() <= 0) return all;
+            /* Stage 2: widen to 3 km — also when a single stone
+               arrived, since interpolation needs the bracketing
+               partner, not only when the answer was empty. */
             var jobs2 = [];
             variants.forEach(function (v) {
               jobs2.push(layerQuery(v.forms[0], 3000, v.layer.name));
               jobs2.push(layerQuery("layer_" + v.layer.id, 3000,
                                     v.layer.name));
             });
-            return Promise.all(jobs2).then(flatten);
+            return Promise.all(jobs2).then(flatten)
+              .then(function (more) { return all.concat(more); });
           }).then(function (all) {
             if (all.length || remaining() <= 0) return all;
             /* Stage 3: 8 km, so the strip can still answer with
@@ -7826,6 +7838,14 @@
           return;
         }
         showClickedStone("בודק אבן ק״מ…", "");
+        /* mark the tapped point on the map itself (field request
+           2026-12-23): move GovMap's marker to the tap; the next
+           location fix moves it back to the device (govmapApply) */
+        try {
+          if (window.govmap.setMapMarker) {
+            window.govmap.setMapMarker({ x: click.x, y: click.y });
+          }
+        } catch (err) {}
         /* last-resort watchdog: whatever hangs above, the strip
            leaves "בודק אבן ק״מ…" within the 8 s ceiling and says
            so, with the diagnostic, instead of sitting there */
