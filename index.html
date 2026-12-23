@@ -6732,12 +6732,9 @@
           ? String(Math.round(km)) : km.toFixed(1);
       }
       function stoneDirText(dir) {
-        var d = String(dir || "").trim().toUpperCase();
-        if (d === "NB" || d === "N") return "צפונה";
-        if (d === "SB" || d === "S") return "דרומה";
-        if (d === "EB" || d === "E") return "מזרחה";
-        if (d === "WB" || d === "W") return "מערבה";
-        return dir ? String(dir).trim() : "";
+        /* direction is used internally for pairing only;
+           user asked not to display it (2026-12-23) */
+        return "";
       }
       function stoneLabel(st) {
         /* the נתיבי איילון layer (road 2 / road 20 stones) carries
@@ -6767,7 +6764,7 @@
           headline ||
             "נמצאו " + candidates.length + " אבני ק״מ ליד הלחיצה",
           note ||
-            "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון",
+            "המובלטת היא הקרובה ביותר ללחיצה",
           diag);
         var box = locEls.stoneChoices;
         box.innerHTML = "";
