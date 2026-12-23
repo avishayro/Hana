@@ -6827,7 +6827,7 @@
             d === "מערבה" || d === "מערב") return "WB";
         return d;
       }
-      function interpKmCandidates(stones, click) {
+      function interpKmCandidates(stones, click, clickRoad) {
         /* Pair-based (2026-12-23 reliability): the same stretch
            answers from several layers, some stones carrying a
            direction (נתיבי איילון NB/SB) and some not
@@ -6835,7 +6835,22 @@
            split bracketing pairs across groups and the tap fell
            back to nearest-stone. Now any two stones form a pair
            when roads match (or one road is still unknown) and
-           directions are compatible (equal, or one missing). */
+           directions are compatible (equal, or one missing).
+           Dual-numbered stretch (user report 2026-12-23, road 40
+           in Holon): the tap stands on a numbered road that is
+           also a local road, and the stones on that stretch carry
+           the local number (4833) in their road field. Those
+           bracketing stones still give the km on the tapped
+           stretch, so the result is shown under the tapped road
+           ("כביש 40 · ק״מ X.X", between-stone note, the local
+           number never shown) instead of falling back to a far
+           nearest-stone note naming the local road. Stones that
+           do carry the tapped road's number outrank local-only
+           pairs; a mixed pair (one stone tapped-road, one local)
+           is allowed, since both stand on the same stretch. On a
+           genuinely local-only road the tapped road IS the local
+           number (or unknown), so it still shows as itself. */
+        clickRoad = clickRoad ? String(clickRoad) : null;
         var out = [];
         var usable = stones.filter(function (st) {
           return isFinite(st.km);
@@ -6857,7 +6872,10 @@
             var a = usable[i], b = usable[j];
             var gap = b.km - a.km;
             if (!(gap >= 0.1 && gap <= 2)) continue;
-            if (a.road && b.road && a.road !== b.road) continue;
+            if (a.road && b.road && a.road !== b.road &&
+                !(clickRoad &&
+                  (String(a.road) === clickRoad ||
+                   String(b.road) === clickRoad))) continue;
             var da = stoneDirKey(a.dir), db = stoneDirKey(b.dir);
             if (da && db && da !== db) continue;
             var frac = null, perp = Infinity;
@@ -6908,7 +6926,13 @@
             if (perp > 350) continue;
             var km = Math.round((a.km + frac * gap) * 10) / 10;
             km = Math.max(a.km, Math.min(b.km, km));
-            out.push({ road: a.road || b.road,
+            var stoneRoad = a.road || b.road;
+            var roadMatch = !!(clickRoad &&
+              (String(a.road || "") === clickRoad ||
+               String(b.road || "") === clickRoad));
+            out.push({ road: clickRoad || stoneRoad,
+                       stoneRoad: stoneRoad,
+                       roadMatch: roadMatch,
                        dir: da ? a.dir : b.dir,
                        km: km, fromKm: a.km, toKm: b.km,
                        dist: perp });
@@ -6922,6 +6946,12 @@
            the tap; then the nearer road line (perpendicular
            distance of the tap's projection), then the lower km. */
         function interpRank(x, y) {
+          /* stones carrying the tapped road's own number first;
+             local-numbered stones on the same stretch only when
+             no tapped-road pair brackets the tap */
+          var matchX = x.roadMatch ? 0 : 1;
+          var matchY = y.roadMatch ? 0 : 1;
+          if (matchX !== matchY) return matchX - matchY;
           var adjX = (x.toKm - x.fromKm <= 1.25) ? 0 : 1;
           var adjY = (y.toKm - y.fromKm <= 1.25) ? 0 : 1;
           if (adjX !== adjY) return adjX - adjY;
@@ -6937,7 +6967,8 @@
            candidate — never two options on the same road. */
         var byKey = {};
         out.forEach(function (c) {
-          var k = (c.road || "") + "|" + c.fromKm + "|" + c.toKm;
+          var k = (c.stoneRoad || "") + "|" + c.fromKm + "|" +
+            c.toKm;
           var prev = byKey[k];
           if (!prev || interpRank(c, prev) < 0) byKey[k] = c;
         });
@@ -7702,6 +7733,15 @@
         var usable = function (resp) {
           return resp && !resp.__timeout && !resp.__error;
         };
+        /* identifier forms that actually answered a stage: the
+           widening stages re-query only those (a form GovMap
+           answered once, even with no entities, is recognized),
+           instead of doubling every widening stage with both
+           forms and starving the tap budget before the wider
+           radius that holds the bracketing pair (road 40,
+           2026-12-23: nearest stone 1.3 km away). If no form
+           answered yet, both forms are tried as before. */
+        var answeringForms = {};
         var layerQuery = function (layer, radius, layerName) {
           var call;
           try {
@@ -7718,6 +7758,7 @@
             return Promise.resolve([]);
           }
           return settle(call).then(function (resp) {
+            if (usable(resp)) answeringForms[layer] = true;
             return record(layer + " r" + radius, resp,
               usable(resp)
                 ? parseClickedStones(resp, layerName || String(layer),
@@ -7857,9 +7898,17 @@
                bracketing partner, not only when empty. */
             var jobs2 = [];
             variants.forEach(function (v) {
-              jobs2.push(layerQuery(v.forms[0], 3000, v.layer.name));
-              jobs2.push(layerQuery("layer_" + v.layer.id, 3000,
-                                    v.layer.name));
+              var forms2 = [v.forms[0], "layer_" + v.layer.id]
+                .filter(function (f, fi, arr) {
+                  return arr.indexOf(f) === fi;
+                });
+              var answering2 = forms2.filter(function (f) {
+                return answeringForms[f];
+              });
+              (answering2.length ? answering2 : forms2)
+                .forEach(function (form) {
+                  jobs2.push(layerQuery(form, 3000, v.layer.name));
+                });
             });
             return Promise.all(jobs2).then(flatten)
               .then(function (more) { return all.concat(more); });
@@ -7881,13 +7930,41 @@
               try {
                 hasPair = interpKmCandidates(all, click).length > 0;
               } catch (e) { hasPair = false; }
-              if (hasPair || !(bestDist > 1200) ||
-                  remaining() <= 1500) return all;
+              var uniq3 = {};
+              all.forEach(function (st) {
+                uniq3[(st.road || "") + "|" + st.km + "|" +
+                      stoneDirKey(st.dir)] = true;
+              });
+              var uniqueCount = Object.keys(uniq3).length;
+              /* widen whenever no bracketing pair is in hand and
+                 the nearest stone is far or only a single unique
+                 stone arrived (sparse urban stretch, road 40
+                 2026-12-23) — the old remaining()>1500 gate could
+                 silently skip this stage after two slow stages;
+                 the overall budget race still caps the tap and
+                 answers with the partial result, never a hang */
+              if (hasPair ||
+                  !(bestDist > 1000 || uniqueCount < 2) ||
+                  remaining() <= 600) return all;
             }
-            /* Stage 3: 8 km, so the strip can still answer with
-               the nearest stone and its distance. */
-            var jobs3 = variants.map(function (v) {
-              return layerQuery(v.forms[0], 8000, v.layer.name);
+            /* Stage 3: 8 km, so interpolation can still find its
+               bracketing pair on a sparse stretch, and the strip
+               can answer with the nearest stone and its distance.
+               Only identifier forms that answered earlier stages
+               (else the first form, as before). */
+            var jobs3 = [];
+            variants.forEach(function (v) {
+              var forms3 = [v.forms[0], "layer_" + v.layer.id]
+                .filter(function (f, fi, arr) {
+                  return arr.indexOf(f) === fi;
+                });
+              var answering3 = forms3.filter(function (f) {
+                return answeringForms[f];
+              });
+              (answering3.length ? answering3 : [v.forms[0]])
+                .forEach(function (form) {
+                  jobs3.push(layerQuery(form, 8000, v.layer.name));
+                });
             });
             return Promise.all(jobs3).then(flatten)
               .then(function (more) { return all.concat(more); });
@@ -8053,9 +8130,10 @@
            after the stones arrived left it a starved budget, OSM
            timed out, and a נתיבי איילון stone on road 20 rendered
            as a bare "אבן ק״מ X" with no road number (2026-12-20) */
+        var tapStart = Date.now();
         var roadPromise = govmapClickRoad(click,
           GOVMAP_CLICK_TIMEOUT_MS - 500);
-        queryClickedStones(click, GOVMAP_CLICK_TIMEOUT_MS - 1500)
+        queryClickedStones(click, GOVMAP_CLICK_TIMEOUT_MS - 1000)
           .then(function (result) {
           if (seq !== govmapState.clickSeq) return;
           var stones = result.stones, diag = result.diag;
@@ -8074,7 +8152,18 @@
           var needsRoad = !stones.length ||
             stones.some(function (st) { return !st.road; }) ||
             nearestDist > 300;
-          return (needsRoad ? roadPromise : Promise.resolve(null))
+          /* even with a close, numbered stone, give the tapped
+             road a short grace to arrive: on a dual-numbered
+             stretch (road 40 / local 4833) the stone's local
+             number must not headline over the tapped road. The
+             road lookup ran in parallel from the tap, so this
+             grace is usually already spent; it never pushes the
+             answer past the tap ceiling. */
+          var roadGrace = Math.max(0, Math.min(1200,
+            GOVMAP_CLICK_TIMEOUT_MS - 800 -
+              (Date.now() - tapStart)));
+          return (needsRoad ? roadPromise
+                    : govmapRace(roadPromise, roadGrace, null))
             .then(function (clickRoad) {
           if (seq !== govmapState.clickSeq) return;
           applyTapMarker();
@@ -8142,6 +8231,18 @@
             }
             return a.km - b.km;
           });
+          /* a stone at/near the tap whose road field carries the
+             local number of a dual-numbered stretch is shown
+             under the tapped road, not the local one; far stones
+             keep their own number for the nearest-stone note */
+          if (clickRoad) {
+            sorted.forEach(function (st) {
+              if (st.road && String(st.road) !== String(clickRoad) &&
+                  isFinite(st.dist) && st.dist <= 300) {
+                st.road = clickRoad;
+              }
+            });
+          }
           var best = sorted[0];
           if (!best) {
             /* empty after the 8 km stage, or the budget ran out
@@ -8178,18 +8279,21 @@
              then nearest road line, then lower km) — never two
              options on the same road and no choice buttons. */
           /* The tap stands on one numbered road (OSM) but the
-             nearest stone, far away, claims another: trust the
-             tap's road for the headline and name the stone only
-             as the nearest one, with its distance — never relabel
-             a far stone as this road's (road 40, 2026-12-23). */
+             nearest stone, far away, claims another. When
+             bracketing stones exist along the tapped stretch —
+             whatever number their road field carries (local
+             4833 on road 40, user report 2026-12-23) — the
+             interpolated km under the tapped road is the answer,
+             never the far nearest-stone note. Only with no
+             bracketing pair does that note remain, naming the
+             far stone honestly instead of relabeling it. */
           var roadConflict = !!(clickRoad && best.road &&
-            best.road !== clickRoad && isFinite(best.dist) &&
-            best.dist > 300);
+            String(best.road) !== String(clickRoad) &&
+            isFinite(best.dist) && best.dist > 300);
           if (!(isFinite(best.dist) && best.dist <= 75)) {
-            var interp = interpKmCandidates(sorted, click);
-            if (interp.length >= 1 &&
-                !(roadConflict && interp[0].road &&
-                  interp[0].road !== clickRoad)) {
+            var interp = interpKmCandidates(sorted, click,
+                                            clickRoad);
+            if (interp.length >= 1) {
               showClickedStone(interp[0].choiceLabel,
                                interp[0].choiceNote, "");
               return;
