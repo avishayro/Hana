@@ -6737,10 +6737,13 @@
          the tap first and marked, and let the user choose; tapping a
          choice puts it in the headline and keeps the buttons up so
          the choice can be switched. */
-      function showClickedStoneChoices(candidates, diag) {
+      function showClickedStoneChoices(candidates, diag, headline,
+                                       note) {
         showClickedStone(
-          "נמצאו " + candidates.length + " אבני ק״מ ליד הלחיצה",
-          "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון",
+          headline ||
+            "נמצאו " + candidates.length + " אבני ק״מ ליד הלחיצה",
+          note ||
+            "המובלטת היא הקרובה ביותר ללחיצה — לחצו על האבן המתאימה לכיוון",
           diag);
         var box = locEls.stoneChoices;
         box.innerHTML = "";
@@ -6751,15 +6754,17 @@
           btn.setAttribute("aria-pressed", "false");
           var label = document.createElement("span");
           label.className = "loc-stone-choice-label";
-          label.textContent = stoneLabel(st);
+          label.textContent = st.choiceLabel || stoneLabel(st);
           btn.appendChild(label);
           var sub = document.createElement("span");
           sub.className = "loc-stone-choice-sub";
           sub.textContent = (i === 0 ? "הקרובה ביותר ללחיצה" : "") +
-            (isFinite(st.dist)
-              ? (i === 0 ? " · " : "") + "כ־" + stoneDistText(st.dist) +
-                " מהלחיצה"
-              : "");
+            (st.choiceSub
+              ? (i === 0 ? " · " : "") + st.choiceSub
+              : isFinite(st.dist)
+                ? (i === 0 ? " · " : "") + "כ־" +
+                  stoneDistText(st.dist) + " מהלחיצה"
+                : "");
           if (sub.textContent) btn.appendChild(sub);
           btn.addEventListener("click", function () {
             var all = box.querySelectorAll(".loc-stone-choice");
@@ -6769,12 +6774,118 @@
             }
             btn.classList.add("is-selected");
             btn.setAttribute("aria-pressed", "true");
-            locEls.stoneValue.textContent = stoneLabel(st);
-            locEls.stoneNote.textContent = "נבחרה ידנית מהמפה";
+            locEls.stoneValue.textContent =
+              st.choiceLabel || stoneLabel(st);
+            locEls.stoneNote.textContent =
+              st.choiceNote || "נבחרה ידנית מהמפה";
           });
           box.appendChild(btn);
         });
         box.hidden = false;
+      }
+      /* ---------- km interpolation between two stones ----------
+         Tap on the road between stones N and N+1 (not on a stone
+         itself): project the tap onto the straight line between
+         the two bracketing stones of the same road+direction and
+         show the km with one decimal — hundreds of meters, e.g.
+         "כביש 444 · ק״מ 19.8", with a "בין אבן 19 לאבן 20" note.
+         Straight-line projection, so on a curve the figure is an
+         estimate and can be off by roughly 100 m; the note says
+         ק״מ משוער. A tap on/very near a stone, a tap far from the
+         road line, or a lone stone with no bracketing partner
+         keeps the previous nearest-stone display. */
+      function stoneDirKey(dir) {
+        var d = String(dir || "").trim().toUpperCase();
+        if (d === "NB" || d === "N" || d === "צפונה") return "NB";
+        if (d === "SB" || d === "S" || d === "דרומה") return "SB";
+        if (d === "EB" || d === "E" || d === "מזרחה") return "EB";
+        if (d === "WB" || d === "W" || d === "מערבה") return "WB";
+        return d;
+      }
+      function interpKmCandidates(stones, click) {
+        var groups = {};
+        stones.forEach(function (st) {
+          if (!st.road || !isFinite(st.km)) return;
+          var k = st.road + "|" + stoneDirKey(st.dir);
+          (groups[k] = groups[k] || []).push(st);
+        });
+        var out = [];
+        Object.keys(groups).forEach(function (k) {
+          var list = groups[k].slice().sort(function (a, b) {
+            return a.km - b.km;
+          });
+          var best = null;
+          for (var i = 0; i + 1 < list.length; i++) {
+            var a = list[i], b = list[i + 1];
+            var gap = b.km - a.km;
+            if (!(gap > 0.2 && gap <= 2)) continue;
+            var frac = null, perp = Infinity;
+            if (a.pt && b.pt) {
+              var dx = b.pt.x - a.pt.x, dy = b.pt.y - a.pt.y;
+              var len2 = dx * dx + dy * dy;
+              var len = Math.sqrt(len2);
+              /* the stones' ground distance must roughly match
+                 their km gap, else this pair is not one road
+                 stretch (wrong road attribution, duplicate layer) */
+              if (!(len > gap * 450 && len < gap * 1700)) continue;
+              var t = ((click.x - a.pt.x) * dx +
+                       (click.y - a.pt.y) * dy) / len2;
+              if (t < -0.05 || t > 1.05) continue;
+              frac = Math.max(0, Math.min(1, t));
+              var px = a.pt.x + frac * dx - click.x;
+              var py = a.pt.y + frac * dy - click.y;
+              perp = Math.sqrt(px * px + py * py);
+            } else if (isFinite(a.dist) && isFinite(b.dist)) {
+              /* no stone coordinates in the response: fraction
+                 from the two distances, only when they add up to
+                 about the km gap — i.e. the tap really lies
+                 between the stones, not off to the side */
+              var sum = a.dist + b.dist;
+              if (sum > gap * 1000 * 1.25 + 100) continue;
+              frac = a.dist / sum;
+              /* perpendicular offset estimated from the triangle
+                 (tap, stone A, stone B) with base = the km gap */
+              var base = gap * 1000;
+              var along = (a.dist * a.dist - b.dist * b.dist +
+                           base * base) / (2 * base);
+              perp = Math.sqrt(Math.max(0,
+                a.dist * a.dist - along * along));
+            } else continue;
+            /* tap must stand on/near the road line itself; farther
+               away the nearest-stone display answers instead */
+            if (perp > 120) continue;
+            var km = Math.round((a.km + frac * gap) * 10) / 10;
+            km = Math.max(a.km, Math.min(b.km, km));
+            var cand = { road: a.road, dir: a.dir || b.dir,
+                         km: km, fromKm: a.km, toKm: b.km,
+                         dist: perp };
+            if (!best || cand.dist < best.dist) best = cand;
+          }
+          if (best) out.push(best);
+        });
+        /* the same stretch can answer twice — once with a
+           direction (נתיבי איילון) and once without (milestones);
+           keep the directed copy, drop its direction-less twin */
+        out = out.filter(function (c) {
+          if (stoneDirKey(c.dir)) return true;
+          return !out.some(function (o) {
+            return o !== c && o.road === c.road &&
+              stoneDirKey(o.dir) &&
+              Math.abs(o.km - c.km) <= 0.05 &&
+              o.fromKm === c.fromKm && o.toKm === c.toKm;
+          });
+        });
+        out.sort(function (x, y) { return x.dist - y.dist; });
+        out.forEach(function (c) {
+          var dir = stoneDirText(c.dir);
+          c.choiceLabel = "כביש " + c.road + " · ק״מ " +
+            c.km.toFixed(1) + (dir ? " · " + dir : "");
+          c.choiceNote = "בין אבן " + stoneKmText(c.fromKm) +
+            " לאבן " + stoneKmText(c.toKm) + " · ק״מ משוער";
+          c.choiceSub = "בין אבן " + stoneKmText(c.fromKm) +
+            " לאבן " + stoneKmText(c.toKm);
+        });
+        return out;
       }
       /* field names arrive with either quote style (אבן ק"מ / אבן ק״מ)
          and sometimes extra spaces: match on a normalized name */
@@ -6892,7 +7003,7 @@
             itm.y >= 676500 && itm.y <= 712000) return "2";
         return null;
       }
-      function clickedStoneDistance(ent, click, fields) {
+      function clickedStonePoint(ent, fields) {
         /* the stone's own point arrives as centroid [x, y] (REST /
            getLayerData), geometry {x, y} (identify) or coordinates;
            in ITM, EPSG:3857 or lon/lat depending on the channel.
@@ -6933,6 +7044,10 @@
           if (gm) pt = govmapNormalizePoint(Number(gm[1]),
                                             Number(gm[2]));
         }
+        return pt;
+      }
+      function clickedStoneDistance(ent, click, fields) {
+        var pt = clickedStonePoint(ent, fields);
         if (pt) {
           var dx = pt.x - click.x, dy = pt.y - click.y;
           return Math.sqrt(dx * dx + dy * dy);
@@ -7285,6 +7400,7 @@
               dir: dir != null && String(dir).trim()
                 ? String(dir).trim() : null,
               layer: stoneLayerKind(name),
+              pt: clickedStonePoint(ent, fields),
               dist: clickedStoneDistance(ent, click, fields)
             });
           });
@@ -7561,13 +7677,15 @@
           var aliasForms = variants.map(function (v) {
             return v.forms[0];
           });
-          /* Stage 1: all identifier forms at 1 km (stones stand
-             1 km apart; the nearest to the tap wins) plus both
+          /* Stage 1: all identifier forms at 1.5 km — stones stand
+             1 km apart, and a tap between two of them (km
+             interpolation) needs BOTH bracketing stones in the
+             answer even near one end of the stretch — plus both
              identify channels at the tap point. */
           var jobs = [];
           variants.forEach(function (v) {
             v.forms.forEach(function (form) {
-              jobs.push(layerQuery(form, 1000, v.layer.name));
+              jobs.push(layerQuery(form, 1500, v.layer.name));
             });
           });
           jobs.push(identifyQuery(aliasForms,
@@ -7780,11 +7898,13 @@
               if (prev) {
                 st.road = st.road || prev.road;
                 st.layer = st.layer || prev.layer;
+                st.pt = st.pt || prev.pt;
               }
               byKey[k] = st;
             } else {
               prev.road = prev.road || st.road;
               prev.layer = prev.layer || st.layer;
+              prev.pt = prev.pt || st.pt;
             }
           });
           var sorted = Object.keys(byKey).map(function (k) {
@@ -7814,6 +7934,30 @@
              stays out. When several qualify — or when no distance
              could be measured and they cannot be ranked — offer them
              all for choice instead of silently picking one. */
+          /* Tap between two stones of one road+direction: show
+             the interpolated km (hundreds of meters). Only a tap
+             on/very near a stone itself (<= 75 m, the old
+             "נבחרה ידנית" threshold) keeps the stone display —
+             there the stone's own km is the exact answer, and on
+             a divided road both carriageways' stones are offered
+             as before. Several interpolated candidates (two
+             directions, or two roads at a junction) become choice
+             buttons, nearest road line first and marked. */
+          if (!(isFinite(best.dist) && best.dist <= 75)) {
+            var interp = interpKmCandidates(sorted, click);
+            if (interp.length === 1) {
+              showClickedStone(interp[0].choiceLabel,
+                               interp[0].choiceNote, "");
+              return;
+            }
+            if (interp.length > 1) {
+              showClickedStoneChoices(interp.slice(0, 4), "",
+                "נמצאו " + Math.min(interp.length, 4) +
+                  " אפשרויות ק״מ ליד הלחיצה",
+                "המובלטת היא הקרובה ביותר ללחיצה — לחצו על הכיוון/הכביש המתאים");
+              return;
+            }
+          }
           var near;
           if (isFinite(best.dist)) {
             near = sorted.filter(function (st) {
