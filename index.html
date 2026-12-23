@@ -6980,31 +6980,38 @@
          like the number being asked for. An entity dropped here for
          a renamed field reads to the user as "no stone found" even
          when the tap landed on the stone. */
+      /* Id-like field names (road_id, objectid, oid, fid, gid,
+         globalid, guid, shape*, מזהה…) carry an internal entity
+         id, never a road/km number. The road/km distinction is by
+         FIELD NAME, not digit count: genuine 4-digit roads exist
+         (user correction 2026-12-23), so a 4-digit value from the
+         real road-number field is a road, while the same value
+         under road_id is an id (road 40 rendered "כביש 4833"). */
+      function stoneIsIdField(name) {
+        var n = String(name || "").toLowerCase()
+          .replace(/[״"_\s-]/g, "");
+        return n === "id" || /id$/.test(n) ||
+          n.indexOf("objectid") !== -1 ||
+          n.indexOf("globalid") !== -1 ||
+          n.indexOf("guid") !== -1 || n.indexOf("uuid") !== -1 ||
+          n.indexOf("shape") === 0 ||
+          n.indexOf("מזהה") !== -1;
+      }
       function stoneFieldFuzzy(fields, exact, fragments, numeric) {
         var i, v;
         for (i = 0; i < exact.length; i++) {
+          if (stoneIsIdField(exact[i])) continue;
           v = stoneField(fields, exact[i]);
           if (v != null && v !== "") return v;
         }
         var norm = function (s) {
           return String(s).toLowerCase().replace(/[״"_\s-]/g, "");
         };
-        /* Id-like field names (road_id, objectid, fid, gid, oid…)
-           carry an internal entity id, never a road/km number:
-           fragment matching must never let "road" match road_id —
-           field report 2026-12-23, road 40 in Holon rendered as
-           "כביש 4833" from exactly such a field. */
-        var isIdLike = function (n) {
-          return n.indexOf("id") !== -1 ||
-            n.indexOf("objectid") !== -1 ||
-            n.indexOf("fid") !== -1 || n.indexOf("gid") !== -1 ||
-            n.indexOf("oid") !== -1;
-        };
         var frags = fragments.map(norm), fallback = null;
         for (var name in fields) {
           if (!Object.prototype.hasOwnProperty.call(fields, name)) continue;
           var n = norm(name), hit = false;
-          if (isIdLike(n)) continue;
+          if (stoneIsIdField(name)) continue;
           for (i = 0; i < frags.length; i++) {
             if (n.indexOf(frags[i]) !== -1) { hit = true; break; }
           }
@@ -7025,17 +7032,18 @@
         if (v == null) return null;
         var s = String(v).trim();
         if (!s) return null;
-        /* Israeli road numbers are 1–3 digits (optional Hebrew
-           letter suffix): a 4+ digit value (4833, field report
-           2026-12-23 on road 40) is an internal id misread as a
-           road, never a road number — reject it in both the
-           "כביש NNNN" and the bare form, leaving the road open
-           for the OSM completion instead. The (?!\d) keeps the
-           regex from matching the first 3 digits of a longer
+        /* Israeli road numbers are 1–4 digits (optional Hebrew
+           letter suffix) — genuine 4-digit roads exist (user
+           correction 2026-12-23: "יש כבישים של 4 ספרות"). Whether
+           a 4-digit value is a road or an internal id is decided
+           upstream by field name (stoneIsIdField), never here by
+           digit count. Only 5+ digits is rejected: no Israeli road
+           is that long, so it can only be an id. The (?!\d) keeps
+           the regex from matching the first 4 digits of a longer
            number. */
-        var m = /כביש\s*0*(\d{1,3}[א-ת]?)(?!\d)/.exec(s);
+        var m = /כביש\s*0*(\d{1,4}[א-ת]?)(?!\d)/.exec(s);
         if (m) return parseInt(m[1], 10) > 0 ? m[1] : null;
-        var bare = /^0*(\d{1,3}[א-ת]?)$/.exec(s);
+        var bare = /^0*(\d{1,4}[א-ת]?)$/.exec(s);
         if (bare) return parseInt(bare[1], 10) > 0 ? bare[1] : null;
         /* a bare road name ("כביש החוף") carries no number: leave
            the road open for the caller instead of printing it as
@@ -7363,12 +7371,17 @@
             if (!Object.prototype.hasOwnProperty.call(fields, fk)) {
               continue;
             }
-            if (mapping[fk] != null && fields[mapping[fk]] == null) {
+            /* an id field (road_id…) must not reappear under its
+               mapped display name ("מספר כביש") and be read as the
+               road number — distinction is by field name */
+            if (stoneIsIdField(fk)) continue;
+            if (mapping[fk] != null && fields[mapping[fk]] == null &&
+                !stoneIsIdField(mapping[fk])) {
               extra[mapping[fk]] = fields[fk];
             }
             for (var mk in mapping) {
               if (String(mapping[mk]) === fk &&
-                  fields[mk] == null) {
+                  fields[mk] == null && !stoneIsIdField(mk)) {
                 extra[mk] = fields[fk];
               }
             }
@@ -7415,8 +7428,10 @@
               ['מספר כביש', 'כביש', 'roadnum', 'road_num',
                'roadnumber', 'road_number', 'road_no',
                'road', 'route', 'route_num', 'highway',
-               'מס_כביש', 'מספר_כביש'],
-              ['מספרכביש', 'כביש', 'road', 'route'], true));
+               'מס_כביש', 'מספר_כביש', 'מספרכביש',
+               'mispar_kvish', 'misparkvish', 'kvish',
+               'kvish_num', 'kvishnum', 'num_kvish'],
+              ['מספרכביש', 'כביש', 'road', 'route', 'kvish'], true));
             if (road == null) road = stoneLayerRoad(name);
             var km = stoneNumber(stoneFieldFuzzy(fields,
               ['אבן ק"מ', 'מספר ק"מ', 'ק"מ', 'אבן', 'מספר אבן',
@@ -7438,6 +7453,7 @@
                              ent.description];
             for (var fn in fields) {
               if (Object.prototype.hasOwnProperty.call(fields, fn) &&
+                  !stoneIsIdField(fn) &&
                   fields[fn] != null &&
                   typeof fields[fn] !== "object") {
                 textParts.push(String(fields[fn]));
@@ -7447,9 +7463,11 @@
               return t;
             }).join(" | ");
             if (road == null) {
-              /* "כביש N" in a label only, 1–3 digits: a bare
-                 number in the joined values is likelier the km */
-              var rm = /כביש\s*0*(\d{1,3}[א-ת]?)(?!\d)/.exec(text);
+              /* "כביש N" in a label only, 1–4 digits (genuine
+                 4-digit roads exist; id fields are excluded from
+                 the text above): a bare number in the joined
+                 values is likelier the km */
+              var rm = /כביש\s*0*(\d{1,4}[א-ת]?)(?!\d)/.exec(text);
               if (rm && parseInt(rm[1], 10) > 0) road = rm[1];
             }
             if (isNaN(km)) {
@@ -7476,7 +7494,7 @@
                 if (!Object.prototype.hasOwnProperty.call(fields, cn)) {
                   continue;
                 }
-                if (/id|object|distance|מרחק|coord|lon|lat|road|כביש|year|שנה|code|קוד|type|סוג|status|_v\d+$/.test(
+                if (/id|object|shape|global|guid|מזהה|distance|מרחק|coord|lon|lat|road|כביש|year|שנה|code|קוד|type|סוג|status|_v\d+$/.test(
                       String(cn).toLowerCase()) &&
                     !/^_v\d+$/.test(cn)) continue;
                 var cv = fields[cn];
@@ -7907,7 +7925,7 @@
               var texts = [locEls.headline && locEls.headline.textContent,
                            locEls.road && locEls.road.textContent];
               for (var i = 0; i < texts.length; i++) {
-                var m = /כביש\s*0*(\d{1,3}[א-ת]?)(?!\d)/
+                var m = /כביש\s*0*(\d{1,4}[א-ת]?)(?!\d)/
                   .exec(texts[i] || "");
                 if (m && parseInt(m[1], 10) > 0) return m[1];
                 var byName = roadRefFromName(texts[i]);
@@ -7949,7 +7967,9 @@
             if (el.tags.ref) {
               var rm = /(\d+[א-ת]?)/
                 .exec(String(el.tags.ref).split(";")[0]);
-              /* 1–3 digits only, like every road number here */
+              /* 1–4 digits, like every road number here
+                 (genuine 4-digit roads exist); stoneRoadText
+                 rejects 5+ digit id-like refs */
               if (rm) ref = stoneRoadText(rm[1]);
             }
             if (!ref) ref = roadRefFromName(el.tags.name);
@@ -8528,7 +8548,7 @@
       function roadRefFromName(name) {
         if (!name) return null;
         var s = String(name).replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
-        var m = /^כביש\s+(\d{1,3}[א-ת]?)$/.exec(s);
+        var m = /^כביש\s+(\d{1,4}[א-ת]?)$/.exec(s);
         if (m && parseInt(m[1], 10) > 0) return m[1];
         /* "דרך איילון צפון" / "נתיבי איילון דרום" / "כביש החוף":
            drop the road prefix and a trailing direction word, then
@@ -9071,9 +9091,13 @@
         }
         function stoneFromFields(fields, layerName, dist) {
           var road = stoneRoadText(stoneFieldFuzzy(fields,
-            ['מספר כביש', 'כביש', 'roadnum', 'road_num', 'road',
-             'route'],
-            ['מספרכביש', 'כביש', 'road', 'route'], true));
+            ['מספר כביש', 'כביש', 'roadnum', 'road_num',
+             'roadnumber', 'road_number', 'road_no', 'road',
+             'route', 'route_num', 'highway', 'מס_כביש',
+             'מספר_כביש', 'מספרכביש', 'mispar_kvish',
+             'misparkvish', 'kvish', 'kvish_num', 'kvishnum',
+             'num_kvish'],
+            ['מספרכביש', 'כביש', 'road', 'route', 'kvish'], true));
           /* נתיבי איילון stones (roads 2/20) carry no road number;
              leave it open — applyStone attributes the nearest one
              to the current road, and addStones completes the road
