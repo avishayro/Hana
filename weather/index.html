@@ -31,6 +31,7 @@ h2{font-size:18px;margin:0 0 12px;font-weight:700}
 button{font-family:inherit;cursor:pointer}
 .btn{background:var(--accent-soft);color:var(--accent);border:1px solid var(--border);border-radius:999px;padding:7px 16px;font-size:14px;font-weight:700;min-height:38px}
 .btn:active{opacity:.75}
+.btn:disabled{opacity:.55;cursor:wait}
 .city-panel{display:none;margin-top:14px;border-top:1px solid var(--border);padding-top:14px}
 .city-panel.open{display:block}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
@@ -136,7 +137,7 @@ var PRESETS = [
 var LS_KEY = 'weather-city-v1';
 var city = loadCity();
 var unit = 'kmh'; // 'kt' | 'kmh'
-var lastData = null, lastSun = null;
+var lastData = null, lastSun = null, lastRefresh = null;
 
 function loadCity(){
   try{
@@ -346,7 +347,8 @@ function render(){
   var m = buildModel(lastData, lastSun, now);
   var upd = lastData.properties.meta && lastData.properties.meta.updated_at;
   document.getElementById('updated-line').textContent =
-    'עודכן: '+(upd?fmtDayShort(new Date(upd))+' '+fmtTime(new Date(upd)):'—')+' · שעון '+city.name;
+    'עודכן: '+(lastRefresh?fmtDayShort(lastRefresh)+' '+fmtTime(lastRefresh):'—')
+    +(upd?' · נתוני מודל מ־'+fmtTime(new Date(upd)):'')+' · שעון '+city.name;
   var si = symbolInfo(m.curSymbol);
   var kt = m.cur.wind_speed*1.94384;
   var html = '';
@@ -481,23 +483,30 @@ document.getElementById('refresh').addEventListener('click', load);
 
 /* ---------- load ---------- */
 function load(){
+  var btn = document.getElementById('refresh');
+  if(btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = 'מרענן…';
   document.getElementById('city-name').textContent = city.name;
   document.getElementById('city-region').textContent = city.region||'';
   renderChips();
-  document.getElementById('updated-line').textContent = 'טוען נתונים…';
+  document.getElementById('updated-line').textContent = 'מרענן נתונים…';
   var now = new Date();
   var dateStr = localDateKey(now);
-  var fc = fetch('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4))
+  var fresh = {cache:'no-store'};
+  var fc = fetch('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4), fresh)
     .then(function(r){ if(!r.ok) throw new Error('MET '+r.status); return r.json(); });
   var sun = fetch('https://api.met.no/weatherapi/sunrise/3.0/sun?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4)
-      +'&date='+dateStr+'&offset='+encodeURIComponent(tzOffsetStr(now)))
+      +'&date='+dateStr+'&offset='+encodeURIComponent(tzOffsetStr(now)), fresh)
     .then(function(r){ return r.ok?r.json():null; }).catch(function(){ return null; });
+  function done(){ btn.disabled=false; btn.textContent='רענון'; }
   Promise.all([fc,sun]).then(function(out){
-    lastData=out[0]; lastSun=out[1]; render();
+    lastData=out[0]; lastSun=out[1]; lastRefresh=new Date(); render(); done();
   }).catch(function(e){
     document.getElementById('content').innerHTML =
       '<div class="card status error">טעינת התחזית נכשלה ('+esc(e.message)+'). בדוק חיבור ונסה רענון.</div>';
     document.getElementById('updated-line').textContent='שגיאת טעינה';
+    done();
   });
 }
 load();
