@@ -95,8 +95,8 @@ footer{color:var(--muted);font-size:12.5px;text-align:center;line-height:1.7;pad
   <section class="card">
     <div class="head-row">
       <div>
-        <h1 id="city-name">ראש העין</h1>
-        <div class="region" id="city-region">מחוז המרכז, ישראל</div>
+        <h1 id="city-name">המיקום הנוכחי</h1>
+        <div class="region" id="city-region">מאתר מיקום…</div>
       </div>
       <button class="btn" id="city-toggle" type="button">שנה עיר</button>
     </div>
@@ -135,7 +135,12 @@ var PRESETS = [
   {name:'אילת', region:'מחוז הדרום, ישראל', lat:29.5577, lon:34.9519, tz:'Asia/Jerusalem'}
 ];
 var LS_KEY = 'weather-city-v1';
-var city = loadCity();
+/* Default is the device's current location. A saved manual city overrides it;
+   a saved {mode:'current'} choice re-locates fresh on every load. */
+var savedChoice = loadChoice();
+var mode = (savedChoice && savedChoice.mode!=='current') ? 'manual' : 'current';
+var city = mode==='manual' ? savedChoice : PRESETS[0];
+var located = false, locationNote = '';
 var unit = 'kmh'; // 'kt' | 'kmh'
 var lastData = null, lastSun = null, lastRefresh = null;
 var lastModelUpd = null, refreshNote = '', refreshBtnTimer = null, lastExpires = null;
@@ -153,16 +158,22 @@ function nextModelUpdate(upd){
   return new Date(t);
 }
 
-function loadCity(){
+function loadChoice(){
   try{
     var raw = localStorage.getItem(LS_KEY);
-    if(raw){ var c = JSON.parse(raw); if(c && isFinite(c.lat) && isFinite(c.lon) && c.name) return c; }
+    if(raw){ var c = JSON.parse(raw);
+      if(c && c.mode==='current') return c;
+      if(c && isFinite(c.lat) && isFinite(c.lon) && c.name) return c; }
   }catch(e){}
-  return PRESETS[0];
+  return null;
 }
 function saveCity(c){
-  city = c;
+  city = c; mode = 'manual'; located = false; locationNote = '';
   try{ localStorage.setItem(LS_KEY, JSON.stringify(c)); }catch(e){}
+}
+function saveCurrent(){
+  mode = 'current'; located = false; locationNote = '';
+  try{ localStorage.setItem(LS_KEY, JSON.stringify({mode:'current'})); }catch(e){}
 }
 
 /* ---------- formatting helpers (city timezone) ---------- */
@@ -368,6 +379,7 @@ function render(){
        var sameDay = localDateKey(nx) === localDateKey(now);
        return ' · עדכון מודל הבא: ~'+(sameDay?'':fmtDayShort(nx)+' ')+fmtTime(nx); })()
     +' · שעון '+city.name
+    +(locationNote?' · '+locationNote:'')
     +(refreshNote?' · '+refreshNote:'');
   var si = symbolInfo(m.curSymbol);
   var kt = m.cur.wind_speed*1.94384;
@@ -441,13 +453,24 @@ function stat(v,l){ return '<div class="stat"><div class="v">'+esc(v)+'</div><di
 
 /* ---------- city picker ---------- */
 function renderChips(){
-  document.getElementById('preset-chips').innerHTML = PRESETS.map(function(p,i){
-    var active = Math.abs(p.lat-city.lat)<0.01 && Math.abs(p.lon-city.lon)<0.01;
-    return '<button type="button" class="chip'+(active?' active':'')+'" data-i="'+i+'">'+esc(p.name)+'</button>';
-  }).join('');
+  document.getElementById('preset-chips').innerHTML =
+    '<button type="button" class="chip'+(mode==='current'?' active':'')+'" data-current="1">📍 המיקום הנוכחי</button>'
+    + PRESETS.map(function(p,i){
+      var active = mode==='manual' && Math.abs(p.lat-city.lat)<0.01 && Math.abs(p.lon-city.lon)<0.01;
+      return '<button type="button" class="chip'+(active?' active':'')+'" data-i="'+i+'">'+esc(p.name)+'</button>';
+    }).join('');
   document.querySelectorAll('#preset-chips .chip').forEach(function(ch){
-    ch.addEventListener('click', function(){ chooseCity(PRESETS[+ch.dataset.i]); });
+    ch.addEventListener('click', function(){
+      if(ch.dataset.current) chooseCurrent(); else chooseCity(PRESETS[+ch.dataset.i]);
+    });
   });
+}
+function chooseCurrent(){
+  saveCurrent();
+  document.getElementById('city-panel').classList.remove('open');
+  document.getElementById('search-results').innerHTML='';
+  document.getElementById('city-search').value='';
+  load();
 }
 function chooseCity(c){
   saveCity(c);
@@ -499,12 +522,55 @@ function showResults(res){
 document.getElementById('city-toggle').addEventListener('click', function(){
   document.getElementById('city-panel').classList.toggle('open');
 });
-document.getElementById('refresh').addEventListener('click', load);
+document.getElementById('refresh').addEventListener('click', function(){ located=false; load(); });
 
 /* ---------- load ---------- */
+function resolveLocation(done){
+  function fallback(note){
+    city = PRESETS[0]; locationNote = note; located = true; done();
+  }
+  if(!navigator.geolocation){ fallback('המיקום אינו זמין במכשיר — מוצגת ראש העין'); return; }
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat = pos.coords.latitude, lon = pos.coords.longitude;
+    var tz = 'Asia/Jerusalem';
+    try{ tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; }catch(e){}
+    city = {name:'המיקום הנוכחי', region:'', lat:lat, lon:lon, tz:tz};
+    locationNote = ''; located = true;
+    /* place name via reverse geocode; failure keeps "המיקום הנוכחי" */
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 4000) : null;
+    fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=he&lat='+lat.toFixed(5)+'&lon='+lon.toFixed(5),
+        ctrl ? {signal:ctrl.signal} : {})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if(timer) clearTimeout(timer);
+        var a = j && j.address;
+        if(a){
+          var name = a.city || a.town || a.village || a.municipality || a.county;
+          if(name){ city.name = name;
+            city.region = [a.state, a.country].filter(Boolean).join(', '); }
+        }
+      })
+      .catch(function(){ if(timer) clearTimeout(timer); })
+      .then(done);
+  }, function(err){
+    fallback(err && err.code===1
+      ? 'לא אושר מיקום — מוצגת ראש העין'
+      : 'המיקום אינו זמין כרגע — מוצגת ראש העין');
+  }, {timeout:8000, maximumAge:60000});
+}
 function load(){
   var btn = document.getElementById('refresh');
   if(btn.disabled) return;
+  if(mode==='current' && !located){
+    btn.disabled = true; btn.textContent = 'מאתר…';
+    document.getElementById('city-name').textContent = 'המיקום הנוכחי';
+    document.getElementById('city-region').textContent = 'מאתר מיקום…';
+    document.getElementById('updated-line').textContent = 'מאתר מיקום…';
+    renderChips();
+    resolveLocation(function(){ btn.disabled=false; btn.textContent='רענון'; load(); });
+    return;
+  }
   clearTimeout(refreshBtnTimer);
   btn.disabled = true;
   btn.textContent = 'מרענן…';
