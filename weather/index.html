@@ -112,7 +112,7 @@ footer{color:var(--muted);font-size:12.5px;text-align:center;line-height:1.7;pad
 
   <footer>
     נתונים: MET Norway · חיפוש ערים: Open-Meteo / OpenStreetMap<br>
-    הרוח בקשרים (knots) כברירת מחדל. הגשם בטבלה הוא הסך עד הדגימה הבאה.
+    הרוח בקמ״ש כברירת מחדל. הגשם בטבלה הוא הסך עד הדגימה הבאה.
     <div class="legal">
       המידע באתר הוא תחזית בלבד, המבוססת על מודל MET Norway, ואינו תחזית רשמית. ייתכנו שינויים וסטיות מהמציאות; השימוש במידע וההסתמכות עליו הם באחריות המשתמש בלבד, ואין להסתמך עליו לצורכי בטיחות, ניווט או קבלת החלטות מבצעיות. יש לבדוק מול מקורות רשמיים לפני פעולה.
       <div class="rights">© 2026 אבישי רוטמן · כל הזכויות שמורות — אין להעתיק, לשכפל או להפיץ את האתר, כולו או חלקו, ללא אישור מראש ובכתב.</div>
@@ -133,7 +133,7 @@ var PRESETS = [
 ];
 var LS_KEY = 'weather-city-v1';
 var city = loadCity();
-var unit = 'kt'; // 'kt' | 'kmh'
+var unit = 'kmh'; // 'kt' | 'kmh'
 var lastData = null, lastSun = null;
 
 function loadCity(){
@@ -358,19 +358,18 @@ function render(){
     + '<div class="toggle"><button type="button" data-unit="kt" class="'+(unit==='kt'?'active':'')+'">קשרים</button>'
     + '<button type="button" data-unit="kmh" class="'+(unit==='kmh'?'active':'')+'">קמ״ש</button></div></div>'
     + '<div class="caption">4 דגימות ביממה, כל 6 שעות, ל־6 ימים · גשם = סך עד הדגימה הבאה</div>'
-    + '<div class="table-scroll"><table><thead><tr><th>שעה</th><th>רוח '+(unit==='kt'?'קשר':'קמ״ש')+'</th><th>כיוון</th><th>טמפ׳</th><th>עננות</th><th>גשם מ״מ</th></tr></thead><tbody>';
+    + '<div class="table-scroll"><table><thead><tr><th>שעה</th><th>טמפ׳</th><th>עננות</th><th>רוח '+(unit==='kt'?'קשר':'קמ״ש')+'</th><th>גשם מ״מ</th></tr></thead><tbody>';
   var lastDay='';
   m.rows.forEach(function(r){
     var dk = localDateKey(r.time);
-    if(dk!==lastDay){ lastDay=dk; html += '<tr class="day-row"><td colspan="6">'+esc(fmtDayName(r.time))+' · '+esc(fmtDayShort(r.time))+'</td></tr>'; }
-    if(!r.entry){ html += '<tr><td>'+fmtTime(r.time)+'</td><td colspan="5">—</td></tr>'; return; }
+    if(dk!==lastDay){ lastDay=dk; html += '<tr class="day-row"><td colspan="5">'+esc(fmtDayName(r.time))+' · '+esc(fmtDayShort(r.time))+'</td></tr>'; }
+    if(!r.entry){ html += '<tr><td>'+fmtTime(r.time)+'</td><td colspan="4">—</td></tr>'; return; }
     var d = r.entry.data.instant.details;
     var wkt = d.wind_speed*1.94384;
     html += '<tr><td>'+fmtTime(r.time)+'</td>'
-      + '<td class="wind-cell" style="background:'+windColor(wkt)+'">'+windVal(d.wind_speed)+'</td>'
-      + '<td><span class="dir-arrow" style="transform:rotate('+Math.round(d.wind_from_direction+180)+'deg)">↑</span> '+compass(d.wind_from_direction)+'</td>'
       + '<td>'+Math.round(d.air_temperature)+'°</td>'
       + '<td>'+Math.round(d.cloud_area_fraction)+'%</td>'
+      + '<td class="wind-cell" style="background:'+windColor(wkt)+'">'+windVal(d.wind_speed)+' <span class="dir-arrow" style="transform:rotate('+Math.round(d.wind_from_direction+180)+'deg)">↑</span> '+compass(d.wind_from_direction)+'</td>'
       + '<td class="rain-cell" style="background:'+rainColor(r.rain)[0]+';color:'+rainColor(r.rain)[1]+'">'+(r.rain>=0.05?round1(r.rain):'0')+'</td></tr>';
   });
   html += '</tbody></table></div></section>';
