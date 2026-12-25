@@ -69,15 +69,16 @@ th{color:var(--muted);font-size:12.5px;font-weight:700;padding:6px 4px;border-bo
 td{padding:7px 4px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap}
 tr.day-row td{background:var(--accent-soft);font-weight:800;text-align:right;font-size:14px;padding:8px 10px}
 .wind-cell{font-weight:800;border-radius:8px;color:#10222e}
+.rain-cell{font-weight:700;border-radius:8px}
 .dir-arrow{display:inline-block;font-size:16px}
 .days{display:flex;flex-direction:column}
-.day{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--border)}
+.day{display:flex;align-items:center;gap:8px;padding:10px 2px;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .day:last-child{border-bottom:none}
-.day .name{width:86px;font-weight:700}
-.day .icon{font-size:24px;width:34px;text-align:center}
-.day .temps{font-weight:700;min-width:74px}
+.day .name{flex:0 0 74px;font-weight:700}
+.day .icon{font-size:24px;flex:0 0 32px;text-align:center}
+.day .temps{font-weight:700;flex:0 0 auto;white-space:nowrap}
 .day .temps .min{color:var(--muted);font-weight:400}
-.day .meta{color:var(--muted);font-size:13px;margin-inline-start:auto;text-align:left}
+.day .meta{color:var(--muted);font-size:13px;flex:1 1 130px;min-width:0;text-align:left;overflow-wrap:break-word}
 footer{color:var(--muted);font-size:12.5px;text-align:center;line-height:1.7;padding:4px 8px}
 .status{text-align:center;color:var(--muted);padding:34px 10px;font-size:16px}
 .error{color:#c0392b}
@@ -108,8 +109,8 @@ footer{color:var(--muted);font-size:12.5px;text-align:center;line-height:1.7;pad
   <div id="content"><div class="card status" id="status">טוען תחזית…</div></div>
 
   <footer>
-    נתונים: MET Norway (Locationforecast 2.0 + Sunrise 3.0) · חיפוש ערים: Open-Meteo / OpenStreetMap<br>
-    הרוח בקשרים (knots) כברירת מחדל, בצבעי Windguru. הגשם בטבלה הוא הסך עד הדגימה הבאה.
+    נתונים: MET Norway · חיפוש ערים: Open-Meteo / OpenStreetMap<br>
+    הרוח בקשרים (knots) כברירת מחדל. הגשם בטבלה הוא הסך עד הדגימה הבאה.
   </footer>
 </div>
 
@@ -204,6 +205,16 @@ function windColor(kt){
   if(kt<40) return '#ff6b4a'; return '#e14b8a';
 }
 function windVal(ms){ return unit==='kt' ? Math.round(ms*1.94384) : Math.round(ms*3.6); }
+/* graduated rain scale: [background, text] by mm until next sample */
+function rainColor(mm){
+  if(mm<0.05) return ['transparent','inherit'];
+  if(mm<0.5) return ['#d9edfb','#14425f'];
+  if(mm<2) return ['#a9d5f5','#103a56'];
+  if(mm<5) return ['#6fb3e8','#0d2f47'];
+  if(mm<10) return ['#3d8fd6','#ffffff'];
+  if(mm<20) return ['#1d6fb8','#ffffff'];
+  return ['#0b4f8a','#ffffff'];
+}
 
 /* ---------- data processing ---------- */
 function precipSegments(ts){
@@ -354,7 +365,7 @@ function render(){
       + '<td><span class="dir-arrow" style="transform:rotate('+Math.round(d.wind_from_direction+180)+'deg)">↑</span> '+compass(d.wind_from_direction)+'</td>'
       + '<td>'+Math.round(d.air_temperature)+'°</td>'
       + '<td>'+Math.round(d.cloud_area_fraction)+'%</td>'
-      + '<td>'+(r.rain>=0.05?round1(r.rain):'0')+'</td></tr>';
+      + '<td class="rain-cell" style="background:'+rainColor(r.rain)[0]+';color:'+rainColor(r.rain)[1]+'">'+(r.rain>=0.05?round1(r.rain):'0')+'</td></tr>';
   });
   html += '</tbody></table></div></section>';
 
