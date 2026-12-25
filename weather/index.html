@@ -31,7 +31,7 @@ h2{font-size:18px;margin:0 0 12px;font-weight:700}
 button{font-family:inherit;cursor:pointer}
 .btn{background:var(--accent-soft);color:var(--accent);border:1px solid var(--border);border-radius:999px;padding:7px 16px;font-size:14px;font-weight:700;min-height:38px}
 .btn:active{opacity:.75}
-.btn:disabled{opacity:.55;cursor:wait}
+.btn:disabled{opacity:.85;cursor:wait}
 .city-panel{display:none;margin-top:14px;border-top:1px solid var(--border);padding-top:14px}
 .city-panel.open{display:block}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
@@ -138,6 +138,7 @@ var LS_KEY = 'weather-city-v1';
 var city = loadCity();
 var unit = 'kmh'; // 'kt' | 'kmh'
 var lastData = null, lastSun = null, lastRefresh = null;
+var lastModelUpd = null, refreshNote = '', refreshBtnTimer = null;
 
 function loadCity(){
   try{
@@ -153,6 +154,7 @@ function saveCity(c){
 
 /* ---------- formatting helpers (city timezone) ---------- */
 function fmtTime(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,hour:'2-digit',minute:'2-digit',hour12:false}).format(d); }
+function fmtTimeSec(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d); }
 function fmtHour(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,hour:'2-digit',hour12:false}).format(d).replace(/^24/,'00'); }
 function fmtDayName(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,weekday:'long'}).format(d); }
 function fmtDayShort(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,weekday:'short',day:'numeric',month:'numeric'}).format(d); }
@@ -347,8 +349,9 @@ function render(){
   var m = buildModel(lastData, lastSun, now);
   var upd = lastData.properties.meta && lastData.properties.meta.updated_at;
   document.getElementById('updated-line').textContent =
-    'עודכן: '+(lastRefresh?fmtDayShort(lastRefresh)+' '+fmtTime(lastRefresh):'—')
-    +(upd?' · נתוני מודל מ־'+fmtTime(new Date(upd)):'')+' · שעון '+city.name;
+    'עודכן: '+(lastRefresh?fmtDayShort(lastRefresh)+' '+fmtTimeSec(lastRefresh):'—')
+    +(upd?' · נתוני מודל מ־'+fmtTime(new Date(upd)):'')+' · שעון '+city.name
+    +(refreshNote?' · '+refreshNote:'');
   var si = symbolInfo(m.curSymbol);
   var kt = m.cur.wind_speed*1.94384;
   var html = '';
@@ -485,8 +488,10 @@ document.getElementById('refresh').addEventListener('click', load);
 function load(){
   var btn = document.getElementById('refresh');
   if(btn.disabled) return;
+  clearTimeout(refreshBtnTimer);
   btn.disabled = true;
   btn.textContent = 'מרענן…';
+  var startedAt = Date.now();
   document.getElementById('city-name').textContent = city.name;
   document.getElementById('city-region').textContent = city.region||'';
   renderChips();
@@ -499,14 +504,26 @@ function load(){
   var sun = fetch('https://api.met.no/weatherapi/sunrise/3.0/sun?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4)
       +'&date='+dateStr+'&offset='+encodeURIComponent(tzOffsetStr(now)), fresh)
     .then(function(r){ return r.ok?r.json():null; }).catch(function(){ return null; });
-  function done(){ btn.disabled=false; btn.textContent='רענון'; }
+  function done(ok){
+    /* keep the "מרענן…" state visible at least ~0.7s so a fast fetch is seen */
+    var wait = Math.max(0, 700-(Date.now()-startedAt));
+    setTimeout(function(){
+      btn.disabled=false;
+      btn.textContent = ok ? 'עודכן ✓' : 'רענון';
+      if(ok) refreshBtnTimer = setTimeout(function(){ btn.textContent='רענון'; }, 2500);
+    }, wait);
+  }
   Promise.all([fc,sun]).then(function(out){
-    lastData=out[0]; lastSun=out[1]; lastRefresh=new Date(); render(); done();
+    var upd = out[0].properties.meta && out[0].properties.meta.updated_at;
+    refreshNote = (lastModelUpd && upd===lastModelUpd) ? 'הנתונים כבר עדכניים'
+      : (lastModelUpd ? 'התקבלו נתוני מודל חדשים' : '');
+    lastModelUpd = upd || lastModelUpd;
+    lastData=out[0]; lastSun=out[1]; lastRefresh=new Date(); render(); done(true);
   }).catch(function(e){
     document.getElementById('content').innerHTML =
       '<div class="card status error">טעינת התחזית נכשלה ('+esc(e.message)+'). בדוק חיבור ונסה רענון.</div>';
     document.getElementById('updated-line').textContent='שגיאת טעינה';
-    done();
+    done(false);
   });
 }
 load();
