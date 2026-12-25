@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מזג אוויר ורוח</title>
+<meta name="description" content="תחזית מזג אוויר ורוח — 4 דגימות ביממה ל־6 ימים">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0b3d66">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#eef4f9; --card:#ffffff; --text:#12242f; --muted:#5b7183; --border:#d7e3ec;
+  --accent:#0b6fa4; --accent-soft:#e3f0f8; --rain:#1d7fd1; --shadow:0 2px 10px rgba(11,61,102,.08);
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0c1620; --card:#15242f; --text:#e8f1f7; --muted:#93a9ba; --border:#263b4a;
+    --accent:#4db2e8; --accent-soft:#17384d; --rain:#4db2e8; --shadow:0 2px 10px rgba(0,0,0,.35); }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:'Heebo',system-ui,sans-serif;-webkit-text-size-adjust:100%}
+.wrap{max-width:768px;margin:0 auto;padding:14px 12px 28px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:16px;margin-bottom:14px}
+h1{font-size:26px;margin:0;font-weight:800}
+h2{font-size:18px;margin:0 0 12px;font-weight:700}
+.region{color:var(--muted);font-size:14px;margin-top:2px}
+.head-row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.updated{color:var(--muted);font-size:13px;margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+button{font-family:inherit;cursor:pointer}
+.btn{background:var(--accent-soft);color:var(--accent);border:1px solid var(--border);border-radius:999px;padding:7px 16px;font-size:14px;font-weight:700;min-height:38px}
+.btn:active{opacity:.75}
+.city-panel{display:none;margin-top:14px;border-top:1px solid var(--border);padding-top:14px}
+.city-panel.open{display:block}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.chip{background:var(--accent-soft);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:7px 14px;font-size:14px;min-height:38px}
+.chip.active{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.search{width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);font-size:16px;font-family:inherit}
+.results{margin-top:8px;display:flex;flex-direction:column}
+.result{text-align:right;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);padding:11px 4px;font-size:15px;min-height:44px}
+.result small{color:var(--muted)}
+.now-main{display:flex;align-items:center;gap:16px}
+.now-icon{font-size:56px;line-height:1}
+.now-temp{font-size:52px;font-weight:800;line-height:1}
+.now-cond{color:var(--muted);font-size:16px;margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin-top:14px}
+.stat{background:var(--accent-soft);border-radius:12px;padding:10px;text-align:center}
+.stat .v{font-size:19px;font-weight:700}
+.stat .l{color:var(--muted);font-size:12.5px;margin-top:2px}
+.rain-totals{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
+.chart{padding:0 16px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:86px;border-bottom:1px solid var(--border)}
+.bar-col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.bar-val{font-size:10px;color:var(--rain);font-weight:700;height:13px}
+.bar{width:100%;max-width:16px;background:var(--rain);border-radius:3px 3px 0 0;min-height:1px}
+.bar-labels{display:flex;gap:2px;margin-top:5px}
+.bar-label{flex:1;text-align:center;font-size:10.5px;color:var(--muted);min-width:0;white-space:nowrap}
+.bar-label:first-child{text-align:right}
+.bar-label:last-child{text-align:left}
+.table-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.caption{color:var(--muted);font-size:13px;margin:-6px 0 10px}
+.toggle{display:flex;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.toggle button{background:none;border:none;color:var(--muted);padding:7px 14px;font-size:13.5px;font-weight:700;min-height:36px}
+.toggle button.active{background:var(--accent);color:#fff}
+.table-scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14.5px;min-width:430px}
+th{color:var(--muted);font-size:12.5px;font-weight:700;padding:6px 4px;border-bottom:2px solid var(--border);text-align:center}
+td{padding:7px 4px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap}
+tr.day-row td{background:var(--accent-soft);font-weight:800;text-align:right;font-size:14px;padding:8px 10px}
+.wind-cell{font-weight:800;border-radius:8px;color:#10222e}
+.dir-arrow{display:inline-block;font-size:16px}
+.days{display:flex;flex-direction:column}
+.day{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--border)}
+.day:last-child{border-bottom:none}
+.day .name{width:86px;font-weight:700}
+.day .icon{font-size:24px;width:34px;text-align:center}
+.day .temps{font-weight:700;min-width:74px}
+.day .temps .min{color:var(--muted);font-weight:400}
+.day .meta{color:var(--muted);font-size:13px;margin-inline-start:auto;text-align:left}
+footer{color:var(--muted);font-size:12.5px;text-align:center;line-height:1.7;padding:4px 8px}
+.status{text-align:center;color:var(--muted);padding:34px 10px;font-size:16px}
+.error{color:#c0392b}
+@media (max-width:420px){ .now-temp{font-size:44px} .now-icon{font-size:46px} h1{font-size:23px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <div class="head-row">
+      <div>
+        <h1 id="city-name">ראש העין</h1>
+        <div class="region" id="city-region">מחוז המרכז, ישראל</div>
+      </div>
+      <button class="btn" id="city-toggle" type="button">שנה עיר</button>
+    </div>
+    <div class="updated">
+      <span id="updated-line">טוען נתונים…</span>
+      <button class="btn" id="refresh" type="button">רענון</button>
+    </div>
+    <div class="city-panel" id="city-panel">
+      <div class="chips" id="preset-chips"></div>
+      <input class="search" id="city-search" type="search" placeholder="חיפוש עיר בעברית או באנגלית…" autocomplete="off">
+      <div class="results" id="search-results"></div>
+    </div>
+  </section>
+
+  <div id="content"><div class="card status" id="status">טוען תחזית…</div></div>
+
+  <footer>
+    נתונים: MET Norway (Locationforecast 2.0 + Sunrise 3.0) · חיפוש ערים: Open-Meteo / OpenStreetMap<br>
+    הרוח בקשרים (knots) כברירת מחדל, בצבעי Windguru. הגשם בטבלה הוא הסך עד הדגימה הבאה.
+  </footer>
+</div>
+
+<script>
+'use strict';
+var PRESETS = [
+  {name:'ראש העין', region:'מחוז המרכז, ישראל', lat:32.095, lon:34.956, tz:'Asia/Jerusalem'},
+  {name:'תל אביב-יפו', region:'מחוז תל אביב, ישראל', lat:32.0853, lon:34.7818, tz:'Asia/Jerusalem'},
+  {name:'ירושלים', region:'מחוז ירושלים, ישראל', lat:31.7683, lon:35.2137, tz:'Asia/Jerusalem'},
+  {name:'חיפה', region:'מחוז חיפה, ישראל', lat:32.813, lon:34.999, tz:'Asia/Jerusalem'},
+  {name:'נתניה', region:'מחוז המרכז, ישראל', lat:32.3215, lon:34.8532, tz:'Asia/Jerusalem'},
+  {name:'באר שבע', region:'מחוז הדרום, ישראל', lat:31.2518, lon:34.7913, tz:'Asia/Jerusalem'},
+  {name:'אילת', region:'מחוז הדרום, ישראל', lat:29.5577, lon:34.9519, tz:'Asia/Jerusalem'}
+];
+var LS_KEY = 'weather-city-v1';
+var city = loadCity();
+var unit = 'kt'; // 'kt' | 'kmh'
+var lastData = null, lastSun = null;
+
+function loadCity(){
+  try{
+    var raw = localStorage.getItem(LS_KEY);
+    if(raw){ var c = JSON.parse(raw); if(c && isFinite(c.lat) && isFinite(c.lon) && c.name) return c; }
+  }catch(e){}
+  return PRESETS[0];
+}
+function saveCity(c){
+  city = c;
+  try{ localStorage.setItem(LS_KEY, JSON.stringify(c)); }catch(e){}
+}
+
+/* ---------- formatting helpers (city timezone) ---------- */
+function fmtTime(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,hour:'2-digit',minute:'2-digit',hour12:false}).format(d); }
+function fmtHour(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,hour:'2-digit',hour12:false}).format(d).replace(/^24/,'00'); }
+function fmtDayName(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,weekday:'long'}).format(d); }
+function fmtDayShort(d){ return new Intl.DateTimeFormat('he-IL',{timeZone:city.tz,weekday:'short',day:'numeric',month:'numeric'}).format(d); }
+function localDateKey(d){ return new Intl.DateTimeFormat('en-CA',{timeZone:city.tz,year:'numeric',month:'2-digit',day:'2-digit'}).format(d); }
+function localParts(d){
+  var p = {};
+  new Intl.DateTimeFormat('en-GB',{timeZone:city.tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
+    .formatToParts(d).forEach(function(x){ p[x.type]=x.value; });
+  return {y:+p.year, m:+p.month, d:+p.day, h:(+p.hour)%24, min:+p.minute};
+}
+/* instant of a wall-clock time in city.tz */
+function zonedToUtc(y,m,d,h){
+  var guess = Date.UTC(y,m-1,d,h,0,0);
+  for(var i=0;i<3;i++){
+    var p = localParts(new Date(guess));
+    var seen = Date.UTC(p.y,p.m-1,p.d,p.h,p.min,0);
+    var want = Date.UTC(y,m-1,d,h,0,0);
+    if(seen===want) break;
+    guess += (want-seen);
+  }
+  return new Date(guess);
+}
+function tzOffsetStr(d){
+  var p = localParts(d);
+  var offMin = Math.round((Date.UTC(p.y,p.m-1,p.d,p.h,p.min) - Math.floor(d.getTime()/60000)*60000)/60000);
+  var sign = offMin<0?'-':'+'; offMin = Math.abs(offMin);
+  var hh = String(Math.floor(offMin/60)).padStart(2,'0'), mm = String(offMin%60).padStart(2,'0');
+  return sign+hh+':'+mm;
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function round1(x){ return Math.round(x*10)/10; }
+
+/* ---------- weather symbols ---------- */
+var SYMBOLS = {
+  clearsky:['בהיר','☀️'], fair:['בהיר לרוב','🌤️'], partlycloudy:['מעונן חלקית','⛅'],
+  cloudy:['מעונן','☁️'], fog:['ערפל','🌫️'],
+  lightrainshowers:['ממטרים קלים','🌦️'], rainshowers:['ממטרים','🌦️'], heavyrainshowers:['ממטרים כבדים','🌧️'],
+  lightrain:['גשם קל','🌦️'], rain:['גשם','🌧️'], heavyrain:['גשם כבד','🌧️'],
+  lightrainandthunder:['גשם קל ורעמים','⛈️'], rainandthunder:['גשם ורעמים','⛈️'], heavyrainandthunder:['גשם כבד ורעמים','⛈️'],
+  rainshowersandthunder:['ממטרים ורעמים','⛈️'], lightrainshowersandthunder:['ממטרים קלים ורעמים','⛈️'], heavyrainshowersandthunder:['ממטרים כבדים ורעמים','⛈️'],
+  lightsleet:['גשם מעורב בשלג קל','🌨️'], sleet:['גשם מעורב בשלג','🌨️'], heavysleet:['גשם מעורב בשלג כבד','🌨️'],
+  lightsnow:['שלג קל','🌨️'], snow:['שלג','❄️'], heavysnow:['שלג כבד','❄️'],
+  lightsnowshowers:['ממטרי שלג קלים','🌨️'], snowshowers:['ממטרי שלג','🌨️'], heavysnowshowers:['ממטרי שלג כבדים','❄️'],
+  sleetshowers:['ממטרי גשם־שלג','🌨️'], lightsleetshowers:['ממטרי גשם־שלג קלים','🌨️'], heavysleetshowers:['ממטרי גשם־שלג כבדים','🌨️']
+};
+function symbolInfo(code){
+  if(!code) return ['—','🌡️'];
+  var base = code.replace(/_(day|night|polartwilight)$/,'');
+  var info = SYMBOLS[base] || [base,'🌡️'];
+  var icon = info[1];
+  if(/_night$/.test(code) && (base==='clearsky'||base==='fair')) icon='🌙';
+  return [info[0], icon];
+}
+var COMPASS = ['צ','צ־מ','מ','ד־מ','ד','ד־מ־ע','מ־ע','צ־מ־ע'];
+function compass(deg){ return COMPASS[Math.round(((deg%360)+360)%360/45)%8]; }
+function windColor(kt){
+  if(kt<5) return '#a8d8f0'; if(kt<10) return '#6fc3e7'; if(kt<15) return '#7fd08a';
+  if(kt<20) return '#cfe86b'; if(kt<25) return '#ffd94d'; if(kt<30) return '#ff9f43';
+  if(kt<40) return '#ff6b4a'; return '#e14b8a';
+}
+function windVal(ms){ return unit==='kt' ? Math.round(ms*1.94384) : Math.round(ms*3.6); }
+
+/* ---------- data processing ---------- */
+function precipSegments(ts){
+  /* [{start,end,amount}] non-overlapping, preferring next_1_hours */
+  var segs=[];
+  ts.forEach(function(e){
+    var t = new Date(e.time).getTime(), d=e.data||{};
+    if(d.next_1_hours && d.next_1_hours.details && d.next_1_hours.details.precipitation_amount!=null){
+      segs.push({start:t,end:t+3600e3,amount:d.next_1_hours.details.precipitation_amount});
+    } else if(d.next_6_hours && d.next_6_hours.details && d.next_6_hours.details.precipitation_amount!=null){
+      segs.push({start:t,end:t+6*3600e3,amount:d.next_6_hours.details.precipitation_amount});
+    }
+  });
+  return segs;
+}
+function precipBetween(segs, fromMs, toMs){
+  var sum=0;
+  segs.forEach(function(s){
+    var a=Math.max(s.start,fromMs), b=Math.min(s.end,toMs);
+    if(b>a) sum += s.amount*(b-a)/(s.end-s.start);
+  });
+  return sum;
+}
+function nearestEntry(ts, ms){
+  var best=null, bd=Infinity;
+  ts.forEach(function(e){ var dd=Math.abs(new Date(e.time).getTime()-ms); if(dd<bd){bd=dd;best=e;} });
+  return bd<=3*3600e3 ? best : null;
+}
+/* 24 samples: every 6h on local 02/08/14/20 grid, starting at the grid point
+   nearest to (now - 2h) so the current part of day is included. */
+function sampleGrid(now){
+  var p = localParts(now);
+  var start = null;
+  for(var add=-1; add<=1 && !start; add++){
+    var base = new Date(Date.UTC(p.y,p.m-1,p.d+add));
+    [2,8,14,20].forEach(function(h){
+      var t = zonedToUtc(base.getUTCFullYear(), base.getUTCMonth()+1, base.getUTCDate(), h);
+      if(t.getTime() >= now.getTime()-2*3600e3 && (!start || t<start)) start=t;
+    });
+  }
+  var out=[];
+  for(var i=0;i<24;i++) out.push(new Date(start.getTime()+i*6*3600e3));
+  return out;
+}
+function buildModel(data, sun, now){
+  var ts = data.properties.timeseries;
+  var segs = precipSegments(ts);
+  var cur = nearestEntry(ts, now.getTime()) || ts[0];
+  var det = cur.data.instant.details;
+  var sym = (cur.data.next_1_hours||cur.data.next_6_hours||cur.data.next_12_hours||{}).summary;
+  var nextRain=null;
+  for(var i=0;i<segs.length;i++){ if(segs[i].end>now.getTime() && segs[i].amount>=0.1){ nextRain=new Date(Math.max(segs[i].start,now.getTime())); break; } }
+  var bars=[];
+  for(var b=0;b<24;b++){
+    var from = now.getTime()+b*3600e3;
+    bars.push({time:new Date(from), amount:precipBetween(segs,from,from+3600e3)});
+  }
+  var grid = sampleGrid(now);
+  var rows = grid.map(function(t,i){
+    var e = nearestEntry(ts, t.getTime());
+    var next = i+1<grid.length ? grid[i+1].getTime() : t.getTime()+6*3600e3;
+    return {time:t, entry:e, rain:precipBetween(segs,t.getTime(),next)};
+  });
+  var daysMap={}, daysOrder=[];
+  ts.forEach(function(e){
+    var t=new Date(e.time); if(t.getTime()<now.getTime()-3600e3) return;
+    var key=localDateKey(t);
+    if(!daysMap[key]){ daysMap[key]={date:t,temps:[],maxWind:0,symbols:{}}; daysOrder.push(key); }
+    var dm=daysMap[key], dd=e.data.instant.details;
+    dm.temps.push(dd.air_temperature);
+    if(dd.wind_speed>dm.maxWind) dm.maxWind=dd.wind_speed;
+    var s=(e.data.next_6_hours||e.data.next_12_hours||{}).summary;
+    if(s && s.symbol_code && localParts(t).h>=11 && localParts(t).h<=17) dm.symbols[s.symbol_code]=(dm.symbols[s.symbol_code]||0)+1;
+  });
+  var days = daysOrder.slice(0,7).map(function(key){
+    var dm=daysMap[key];
+    var dayStart = zonedToUtc(localParts(dm.date).y,localParts(dm.date).m,localParts(dm.date).d,0).getTime();
+    var bestSym=null,bestN=-1;
+    Object.keys(dm.symbols).forEach(function(k){ if(dm.symbols[k]>bestN){bestN=dm.symbols[k];bestSym=k;} });
+    return {date:dm.date, min:Math.min.apply(null,dm.temps), max:Math.max.apply(null,dm.temps),
+      maxWind:dm.maxWind, rain:precipBetween(segs,Math.max(dayStart,now.getTime()),dayStart+24*3600e3), symbol:bestSym};
+  });
+  return {cur:det, curSymbol:sym?sym.symbol_code:null, nextRain:nextRain,
+    rain24:precipBetween(segs,now.getTime(),now.getTime()+24*3600e3),
+    rain72:precipBetween(segs,now.getTime(),now.getTime()+72*3600e3),
+    bars:bars, rows:rows, days:days,
+    sunrise:sun&&sun.properties&&sun.properties.sunrise?sun.properties.sunrise.time:null,
+    sunset:sun&&sun.properties&&sun.properties.sunset?sun.properties.sunset.time:null};
+}
+
+/* ---------- rendering ---------- */
+function render(){
+  document.getElementById('city-name').textContent = city.name;
+  document.getElementById('city-region').textContent = city.region||'';
+  renderChips();
+  if(!lastData) return;
+  var now = new Date();
+  var m = buildModel(lastData, lastSun, now);
+  var upd = lastData.properties.meta && lastData.properties.meta.updated_at;
+  document.getElementById('updated-line').textContent =
+    'עודכן: '+(upd?fmtDayShort(new Date(upd))+' '+fmtTime(new Date(upd)):'—')+' · שעון '+city.name;
+  var si = symbolInfo(m.curSymbol);
+  var kt = m.cur.wind_speed*1.94384;
+  var html = '';
+
+  html += '<section class="card"><h2>עכשיו</h2><div class="now-main">'
+    + '<div class="now-icon">'+si[1]+'</div>'
+    + '<div><div class="now-temp">'+Math.round(m.cur.air_temperature)+'°</div>'
+    + '<div class="now-cond">'+esc(si[0])+' · מרגיש כמו '+Math.round(m.cur.apparent_air_temperature!=null?m.cur.apparent_air_temperature:m.cur.air_temperature)+'°</div></div></div>'
+    + '<div class="grid">'
+    + stat(Math.round(kt)+' קשר', 'רוח '+compass(m.cur.wind_from_direction)+' ('+Math.round(m.cur.wind_speed*3.6)+' קמ״ש)')
+    + stat(Math.round(m.cur.relative_humidity)+'%', 'לחות')
+    + stat(Math.round(m.cur.cloud_area_fraction)+'%', 'עננות')
+    + stat(Math.round(m.cur.air_pressure_at_sea_level), 'לחץ hPa')
+    + stat(m.sunrise?fmtTime(new Date(m.sunrise)):'—', 'זריחה')
+    + stat(m.sunset?fmtTime(new Date(m.sunset)):'—', 'שקיעה')
+    + '</div></section>';
+
+  var maxBar = Math.max.apply(null, m.bars.map(function(b){return b.amount;}).concat([0.5]));
+  html += '<section class="card"><h2>גשם</h2><div class="rain-totals">'
+    + stat(m.nextRain?fmtDayShort(m.nextRain)+' '+fmtTime(m.nextRain):'אין צפי', 'גשם הבא')
+    + stat(round1(m.rain24)+' מ״מ', '24 שעות')
+    + stat(round1(m.rain72)+' מ״מ', '72 שעות')
+    + '</div><div class="chart"><div class="bars">'
+    + m.bars.map(function(b){
+        var h = Math.max(1, Math.round(b.amount/maxBar*62));
+        return '<div class="bar-col"><div class="bar-val">'+(b.amount>=0.1?round1(b.amount):'')+'</div>'
+          + '<div class="bar" style="height:'+h+'px"></div></div>';
+      }).join('')
+    + '</div><div class="bar-labels">'
+    + m.bars.map(function(b,i){ return '<div class="bar-label">'+(i%3===0?fmtHour(b.time)+':00':'')+'</div>'; }).join('')
+    + '</div></div></section>';
+
+  html += '<section class="card"><div class="table-head"><h2>טבלת רוח ומזג אוויר</h2>'
+    + '<div class="toggle"><button type="button" data-unit="kt" class="'+(unit==='kt'?'active':'')+'">קשרים</button>'
+    + '<button type="button" data-unit="kmh" class="'+(unit==='kmh'?'active':'')+'">קמ״ש</button></div></div>'
+    + '<div class="caption">4 דגימות ביממה, כל 6 שעות, ל־6 ימים · גשם = סך עד הדגימה הבאה</div>'
+    + '<div class="table-scroll"><table><thead><tr><th>שעה</th><th>רוח '+(unit==='kt'?'קשר':'קמ״ש')+'</th><th>כיוון</th><th>טמפ׳</th><th>עננות</th><th>גשם מ״מ</th></tr></thead><tbody>';
+  var lastDay='';
+  m.rows.forEach(function(r){
+    var dk = localDateKey(r.time);
+    if(dk!==lastDay){ lastDay=dk; html += '<tr class="day-row"><td colspan="6">'+esc(fmtDayName(r.time))+' · '+esc(fmtDayShort(r.time))+'</td></tr>'; }
+    if(!r.entry){ html += '<tr><td>'+fmtTime(r.time)+'</td><td colspan="5">—</td></tr>'; return; }
+    var d = r.entry.data.instant.details;
+    var wkt = d.wind_speed*1.94384;
+    html += '<tr><td>'+fmtTime(r.time)+'</td>'
+      + '<td class="wind-cell" style="background:'+windColor(wkt)+'">'+windVal(d.wind_speed)+'</td>'
+      + '<td><span class="dir-arrow" style="transform:rotate('+Math.round(d.wind_from_direction+180)+'deg)">↑</span> '+compass(d.wind_from_direction)+'</td>'
+      + '<td>'+Math.round(d.air_temperature)+'°</td>'
+      + '<td>'+Math.round(d.cloud_area_fraction)+'%</td>'
+      + '<td>'+(r.rain>=0.05?round1(r.rain):'0')+'</td></tr>';
+  });
+  html += '</tbody></table></div></section>';
+
+  html += '<section class="card"><h2>הימים הבאים</h2><div class="days">'
+    + m.days.map(function(d){
+        var s = symbolInfo(d.symbol);
+        return '<div class="day"><div class="name">'+esc(fmtDayName(d.date))+'</div>'
+          + '<div class="icon" title="'+esc(s[0])+'">'+s[1]+'</div>'
+          + '<div class="temps">'+Math.round(d.max)+'° <span class="min">/ '+Math.round(d.min)+'°</span></div>'
+          + '<div class="meta">רוח עד '+windVal(d.maxWind)+' '+(unit==='kt'?'קשר':'קמ״ש')+' · גשם '+round1(d.rain)+' מ״מ</div></div>';
+      }).join('')
+    + '</div></section>';
+
+  document.getElementById('content').innerHTML = html;
+  document.querySelectorAll('.toggle button').forEach(function(b){
+    b.addEventListener('click', function(){ unit=b.dataset.unit; render(); });
+  });
+}
+function stat(v,l){ return '<div class="stat"><div class="v">'+esc(v)+'</div><div class="l">'+esc(l)+'</div></div>'; }
+
+/* ---------- city picker ---------- */
+function renderChips(){
+  document.getElementById('preset-chips').innerHTML = PRESETS.map(function(p,i){
+    var active = Math.abs(p.lat-city.lat)<0.01 && Math.abs(p.lon-city.lon)<0.01;
+    return '<button type="button" class="chip'+(active?' active':'')+'" data-i="'+i+'">'+esc(p.name)+'</button>';
+  }).join('');
+  document.querySelectorAll('#preset-chips .chip').forEach(function(ch){
+    ch.addEventListener('click', function(){ chooseCity(PRESETS[+ch.dataset.i]); });
+  });
+}
+function chooseCity(c){
+  saveCity(c);
+  document.getElementById('city-panel').classList.remove('open');
+  document.getElementById('search-results').innerHTML='';
+  document.getElementById('city-search').value='';
+  load();
+}
+var searchTimer=null;
+document.getElementById('city-search').addEventListener('input', function(ev){
+  var q = ev.target.value.trim();
+  clearTimeout(searchTimer);
+  if(q.length<2){ document.getElementById('search-results').innerHTML=''; return; }
+  searchTimer = setTimeout(function(){ searchCity(q); }, 350);
+});
+function searchCity(q){
+  var box = document.getElementById('search-results');
+  box.innerHTML = '<div class="result">מחפש…</div>';
+  fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=he&format=json&name='+encodeURIComponent(q))
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      var res = (j.results||[]).map(function(x){
+        return {name:x.name, region:[x.admin1,x.country].filter(Boolean).join(', '),
+          lat:x.latitude, lon:x.longitude, tz:x.timezone||'Asia/Jerusalem'};
+      });
+      if(res.length) return showResults(res);
+      return fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=he&countrycodes=il&q='+encodeURIComponent(q))
+        .then(function(r){ return r.json(); })
+        .then(function(list){
+          showResults((list||[]).map(function(x){
+            var parts = x.display_name.split(',').map(function(s){return s.trim();});
+            return {name:x.name||parts[0], region:parts.slice(1,3).join(', '),
+              lat:parseFloat(x.lat), lon:parseFloat(x.lon), tz:'Asia/Jerusalem'};
+          }));
+        });
+    })
+    .catch(function(){ box.innerHTML='<div class="result error">החיפוש נכשל, נסה שוב</div>'; });
+}
+function showResults(res){
+  var box = document.getElementById('search-results');
+  if(!res.length){ box.innerHTML='<div class="result">לא נמצאה עיר בשם הזה</div>'; return; }
+  box.innerHTML = res.map(function(c,i){
+    return '<button type="button" class="result" data-i="'+i+'">'+esc(c.name)+' <small>'+esc(c.region)+'</small></button>';
+  }).join('');
+  box.querySelectorAll('.result').forEach(function(el){
+    el.addEventListener('click', function(){ chooseCity(res[+el.dataset.i]); });
+  });
+}
+document.getElementById('city-toggle').addEventListener('click', function(){
+  document.getElementById('city-panel').classList.toggle('open');
+});
+document.getElementById('refresh').addEventListener('click', load);
+
+/* ---------- load ---------- */
+function load(){
+  document.getElementById('city-name').textContent = city.name;
+  document.getElementById('city-region').textContent = city.region||'';
+  renderChips();
+  document.getElementById('updated-line').textContent = 'טוען נתונים…';
+  var now = new Date();
+  var dateStr = localDateKey(now);
+  var fc = fetch('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4))
+    .then(function(r){ if(!r.ok) throw new Error('MET '+r.status); return r.json(); });
+  var sun = fetch('https://api.met.no/weatherapi/sunrise/3.0/sun?lat='+city.lat.toFixed(4)+'&lon='+city.lon.toFixed(4)
+      +'&date='+dateStr+'&offset='+encodeURIComponent(tzOffsetStr(now)))
+    .then(function(r){ return r.ok?r.json():null; }).catch(function(){ return null; });
+  Promise.all([fc,sun]).then(function(out){
+    lastData=out[0]; lastSun=out[1]; render();
+  }).catch(function(e){
+    document.getElementById('content').innerHTML =
+      '<div class="card status error">טעינת התחזית נכשלה ('+esc(e.message)+'). בדוק חיבור ונסה רענון.</div>';
+    document.getElementById('updated-line').textContent='שגיאת טעינה';
+  });
+}
+load();
+</script>
+</body>
+</html>
