@@ -554,6 +554,12 @@
         padding: 4px 12px;
       }
       .badge.talan svg { width: 16px; height: 16px; flex: none; }
+      /* Booklet icon marks (פסילה מנהלית / השבתה / פסילה והשבתה),
+         extracted from the December 2026 booklet PDF icons. */
+      .badge.mark { color: #fff; font-weight: 800; padding: 4px 12px; }
+      .badge.mark-disq { background: #b3261e; }
+      .badge.mark-immob { background: #6a1b9a; }
+      .badge.mark-both { background: #7f0000; }
       .talan-box {
         margin: 0 0 14px;
         background: var(--talan-bg);
@@ -3029,6 +3035,20 @@
         return html;
       }
 
+      /* ---------- booklet icon marks ----------
+         The booklet prints an icon beside sections carrying
+         פסילה מנהלית (crossed licence), השבתה (crossed vehicle) or
+         פסילה והשבתה (both). Extracted from the December 2026 PDF
+         (65 sections) and keyed code|chapter|booklet page. */
+      var BOOKLET_MARKS = {"6458|0|26": "פסילה מנהלית", "7075|0|29": "פסילה מנהלית", "7068|0|29": "פסילה מנהלית", "7070|0|30": "פסילה מנהלית", "7071|0|30": "פסילה מנהלית", "7073|0|30": "פסילה מנהלית", "7078|0|31": "פסילה מנהלית", "7080|0|31": "פסילה מנהלית", "7082|0|32": "פסילה מנהלית", "7084|0|32": "פסילה מנהלית", "7086|0|32": "פסילה מנהלית", "7088|0|33": "פסילה מנהלית", "7090|0|33": "פסילה מנהלית", "7092|0|34": "פסילה מנהלית", "7094|0|34": "פסילה מנהלית", "7096|0|34": "פסילה מנהלית", "7160|0|35": "פסילה והשבתה", "6687|0|35": "פסילה והשבתה", "6685|0|35": "פסילה מנהלית", "2556|0|36": "פסילה מנהלית", "6406|0|37": "פסילה והשבתה", "7106|0|37": "פסילה מנהלית", "7133|0|39": "פסילה והשבתה", "6719|0|39": "פסילה והשבתה", "6603|0|39": "פסילה והשבתה", "7022|0|40": "פסילה והשבתה", "7023|0|40": "פסילה והשבתה", "6739|0|41": "פסילה והשבתה", "6741|0|41": "פסילה והשבתה", "6742|0|41": "פסילה והשבתה", "4465|0|43": "פסילה מנהלית", "3477|0|43": "פסילה מנהלית", "4609|0|43": "פסילה מנהלית", "6627|0|43": "פסילה מנהלית", "6630|0|43": "פסילה מנהלית", "6631|0|43": "פסילה מנהלית", "6629|0|43": "פסילה מנהלית", "7161|0|46": "פסילה והשבתה", "6745|0|46": "פסילה והשבתה", "6744|0|46": "פסילה והשבתה", "6488|1|50": "השבתה", "6489|1|50": "השבתה", "6490|1|50": "השבתה", "6491|1|50": "השבתה", "7130|2|56": "פסילה והשבתה", "7171|2|56": "השבתה", "7281|2|56": "השבתה", "6587|2|57": "השבתה", "7282|2|57": "פסילה והשבתה", "7264|3|58": "השבתה", "7300|3|58": "השבתה", "7138|3|58": "השבתה", "2005|3|59": "השבתה", "2023|3|59": "השבתה", "7206|3|59": "השבתה", "7193|3|59": "השבתה", "7286|3|59": "השבתה", "6327|4|62": "פסילה והשבתה", "6467|5|64": "השבתה", "6684|5|64": "פסילה והשבתה", "7300|5|64": "השבתה", "6405|8|93": "פסילה והשבתה", "6279|8|93": "השבתה", "7270|9|95": "פסילה מנהלית", "7363|9|96": "פסילה מנהלית"};
+      function markBadgeHtml(rec) {
+        if (!rec.mark) return "";
+        var cls = rec.mark === "פסילה מנהלית" ? "mark-disq"
+          : rec.mark === "השבתה" ? "mark-immob" : "mark-both";
+        return '<span class="badge mark ' + cls + '" title="לפי סימון החוברת: ' +
+               esc(rec.mark) + '">' + esc(rec.mark) + "</span>";
+      }
+
       /* ---------- camera-enforced markers (אכיפה באמצעות מצלמה) ----------
          A section is marked when the booklet puts it in the camera
          chapter/section (פרק י׳ – אכיפה באמצעות מצלמה, e.g. 7246,
@@ -3096,6 +3116,8 @@
           ? norm("צ׳ק ליסט סייר בוחן בדיקת תקינות רכב הורדה למשרד הרישוי אי שימוש רישיון רכב לא בתוקף פג תוקף")
           : "";
         rec.talan = talanInfo(rec);
+        rec.mark = BOOKLET_MARKS[rec.favKey] || "";
+        rec.nMark = rec.mark ? norm(rec.mark + " פסילה השבתה פסילה מנהלית השבתת רכב") : "";
         // Marked sections are findable by the procedure names too; a
         // תלת״ן section answers to השבתה/שימוע as well, since the
         // procedure is the vehicle immobilization / driver hearing.
@@ -3112,7 +3134,7 @@
           : "";
         rec.hay = [rec.code, rec.nTitle, rec.nSection, rec.nChapter, rec.nLaw,
                    rec.nIndictment, rec.nNotes, norm(rec.fine), rec.nSigns, rec.nTpl, rec.nChk,
-                   rec.nTalan, rec.nCamera].join(" ");
+                   rec.nTalan, rec.nCamera, rec.nMark].join(" ");
         return rec;
       });
 
@@ -4475,6 +4497,7 @@
         html += '<span class="card-main">';
         html += '<span class="card-title">' + highlight(rec.title, tokens) + "</span>";
         html += '<span class="badges">';
+        html += markBadgeHtml(rec);
         html += talanBadgeHtml(rec);
         html += cameraBadgeHtml(rec);
         html += '<span class="badge ' + (isCourt ? "court" : "fine") + '">' + esc(fineLabel(rec.fine)) + "</span>";
